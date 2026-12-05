@@ -12,10 +12,17 @@ jobs:
   build-apk:
     name: Build Next.js web + Capacitor Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
+    # Los secrets se exponen como env vars para poder compararlos en los `if`
+    # de los steps (GitHub Actions no permite comparar secrets directamente
+    # en condicionales `${{ secrets.X != '' }}` por seguridad).
     env:
       APP_ID: com.serialdata.app
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
     steps:
       - name: Checkout repository
@@ -61,25 +68,25 @@ jobs:
       - name: Sync web build into Android
         run: npx cap sync android
 
-      - name: Decode signing keystore (if provided)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+      - name: Decode signing keystore (when secrets provided)
+        if: env.KEYSTORE_BASE64 != ''
         run: |
           mkdir -p android/app
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/serialdata.keystore
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/serialdata.keystore
           cat > android/signing.properties <<EOF
           storeFile=serialdata.keystore
-          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
-          keyAlias=${{ secrets.KEY_ALIAS }}
-          keyPassword=${{ secrets.KEY_PASSWORD }}
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
           EOF
 
       - name: Build debug APK (default when no signing secrets)
-        if: ${{ secrets.KEYSTORE_BASE64 == '' }}
+        if: env.KEYSTORE_BASE64 == ''
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Build release APK (signed)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        if: env.KEYSTORE_BASE64 != ''
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon
 
