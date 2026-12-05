@@ -45,12 +45,27 @@ jobs:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           # Ubuntu-latest runners ya tienen Android SDK pre-instalado en $ANDROID_HOME.
-          # Aceptamos licencias e instalamos los paquetes que necesitamos.
-          export ANDROID_HOME=/usr/local/lib/android/sdk
-          export PATH="$ANDROID_HOME/cmdline-tools/16.0/bin:$ANDROID_HOME/platform-tools:$PATH"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
-          sdkmanager --list_installed 2>/dev/null | head -30 || true
+          # Localizamos dinámicamente el binario sdkmanager (la ruta varía entre imágenes).
+          set +e
+          SDKMANAGER=$(command -v sdkmanager || true)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager no encontrado en $ANDROID_HOME"
+            ls -la "$ANDROID_HOME" || true
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          # Aceptar licencias (con echo para evitar SIGPIPE del `yes`).
+          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          # Instalar paquetes necesarios.
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          echo "Installed packages:"
+          "$SDKMANAGER" --list_installed 2>/dev/null | head -30 || true
 
       - name: Install Node dependencies
         run: npm ci
