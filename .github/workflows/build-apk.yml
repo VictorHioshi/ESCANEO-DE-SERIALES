@@ -43,9 +43,14 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platforms;android-34
-            build-tools;34.0.0
+          # Solo acepta licencias; los packages se instalan en el siguiente step
+          # porque el parámetro `packages` con YAML multiline no separa correctamente.
+          accept-android-sdk-licenses: true
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
       - name: Install Node dependencies
         run: npm ci
