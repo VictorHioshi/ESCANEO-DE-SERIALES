@@ -1,0 +1,15 @@
+<!--
+    Snippet de permisos Android para Serial Data.
+    Estas líneas se agregan al AndroidManifest.xml generado por `cap add android`,
+    dentro de la etiqueta <manifest> (arriba de <application>).
+
+    Permisos:
+      - CAMERA: requerido por html5-qrcode (getUserMedia) para escanear códigos.
+      - VIBRATE: requerido por navigator.vibrate() para feedback sensorial.
+      - hardware.camera: feature declarado como no requerido (permite instalar
+        en dispositivos sin cámara, aunque la app no funcionará para escaneo).
+-->
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-feature android:name="android.hardware.camera" android:required="false" />
+<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+<uses-permission android:name="android.permission.VIBRATE" />

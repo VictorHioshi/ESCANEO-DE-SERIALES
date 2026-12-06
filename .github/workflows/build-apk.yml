@@ -85,6 +85,13 @@ jobs:
             npx cap add android
           fi
 
+      - name: Apply Serial Data Android config (camera permissions + WebView override)
+        run: bash scripts/android-config/apply-android-config.sh
+        # Este step sobrescribe MainActivity.java con una versión que concede
+        # permisos de cámara al WebView (WebChromeClient.onPermissionRequest)
+        # y agrega CAMERA + VIBRATE al AndroidManifest. Sin esto, html5-qrcode
+        # (getUserMedia) falla silenciosamente en Android y la cámara no inicia.
+
       - name: Sync web build into Android
         run: npx cap sync android
 
