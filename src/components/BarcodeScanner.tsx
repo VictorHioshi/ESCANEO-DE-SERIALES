@@ -19,6 +19,27 @@ import type {
 import { getHtml5QrcodeSupportedFormats, normalizeFormat } from "@/constants/barcodeFormats";
 import { reconcileScan } from "@/utils/serialNormalizer";
 
+/** Lecturas idénticas consecutivas necesarias para aceptar un código (filtra falsos positivos). */
+const CONFIRM_READS = 2;
+/** Ventana máxima entre lecturas consecutivas del mismo código para contarlas juntas. */
+const CONFIRM_WINDOW_MS = 1500;
+
+/**
+ * Constraints de video: más resolución (los códigos 1D finos lo necesitan) y
+ * enfoque continuo. Se aplican siempre juntos porque applyConstraints reemplaza
+ * las anteriores (si se aplicara solo la linterna, se perdería lo demás).
+ */
+function buildVideoConstraints(torch: boolean): MediaTrackConstraints {
+  return {
+    width: { ideal: 1920 },
+    height: { ideal: 1080 },
+    advanced: [
+      { focusMode: "continuous" } as MediaTrackConstraintSet,
+      { torch } as MediaTrackConstraintSet,
+    ],
+  };
+}
+
 interface BarcodeScannerProps {
   scans: NormalizedScan[];
   expectedSet: Set<string>;
@@ -128,6 +149,7 @@ export default function BarcodeScanner({
   const configRef = useRef<ScannerConfig>(scannerConfig);
   const lastCodeTimeRef = useRef<Map<string, number>>(new Map());
   const pausedRef = useRef<boolean>(false);
+  const pendingReadRef = useRef<{ code: string; count: number; last: number } | null>(null);
 
   useEffect(() => {
     scansRef.current = scans;
@@ -220,22 +242,46 @@ export default function BarcodeScanner({
     try {
       // Carga dinámica para no romper SSR/SSG.
       const mod = await import("html5-qrcode");
-      const Html5Qrcode = (mod as unknown as { Html5Qrcode: new (id: string) => unknown }).Html5Qrcode;
-      const html5Qr = new Html5Qrcode(containerId);
+      const lib = mod as unknown as {
+        Html5Qrcode: (new (
+          id: string,
+          cfg?: {
+            formatsToSupport?: number[];
+            verbose?: boolean;
+            useBarCodeDetectorIfSupported?: boolean;
+          }
+        ) => unknown) & {
+          getCameras: () => Promise<{ id: string; label: string }[]>;
+        };
+        Html5QrcodeSupportedFormats: Record<string, number>;
+      };
+      // formatsToSupport va en el CONSTRUCTOR y son números del enum de la librería.
+      // Sin esto el motor intenta TODOS los formatos (EAN/UPC/ITF...) y da falsos positivos.
+      const formatsToSupport = getHtml5QrcodeSupportedFormats()
+        .map((name) => lib.Html5QrcodeSupportedFormats[name])
+        .filter((v): v is number => typeof v === "number");
+      const html5Qr = new lib.Html5Qrcode(containerId, {
+        formatsToSupport,
+        verbose: false,
+        useBarCodeDetectorIfSupported: true,
+      });
       html5QrRef.current = html5Qr;
 
       // TypeScript: el módulo no expone tipos oficiales; usamos cast.
       type StartConfig = {
         fps: number;
-        qrbox?: { width: number; height: number };
+        qrbox?:
+          | { width: number; height: number }
+          | ((viewfinderWidth: number, viewfinderHeight: number) => { width: number; height: number });
         aspectRatio?: number;
         formatsToSupport?: number[];
       };
+      type ScanEngineResult = { result?: { format?: { formatName?: string } } };
       type ScannerInstance = {
         start: (
           cameraIdOrConfig: string | MediaTrackConstraints,
           config: StartConfig,
-          onSuccess: (text: string, result?: { format?: string }) => void,
+          onSuccess: (text: string, result?: ScanEngineResult) => void,
           onError?: (err: unknown) => void
         ) => Promise<void>;
         applyVideoConstraints: (constraints: MediaTrackConstraints) => Promise<void>;
@@ -247,54 +293,66 @@ export default function BarcodeScanner({
       const inst = html5Qr as ScannerInstance;
       const startConfig: StartConfig = {
         fps: 12,
-        qrbox: { width: 280, height: 200 },
+        // Franja ancha: los códigos 1D (Code 128/39) son largos y bajos.
+        qrbox: (vw, vh) => ({
+          width: Math.max(50, Math.floor(vw * 0.9)),
+          height: Math.max(50, Math.floor(vh * 0.5)),
+        }),
         aspectRatio: 1.3333,
       };
 
       const onFrameError = () => {
         // Errores silenciosos por frame: html5-qrcode emite muchos.
       };
-      const onOk = (text: string, result?: { format?: string }) =>
-        handleDetected(text, result);
+      const onOk = (text: string, res?: ScanEngineResult) => {
+        // El formato real viene en result.result.format.formatName (antes se leía mal -> "UNK").
+        const formatName = res?.result?.format?.formatName;
+        const key = text.trim();
+        if (!key) return;
 
-      // IMPORTANTE: un string se interpreta como deviceId exacto -> OverconstrainedError.
-      // Para elegir cámara frontal/trasera hay que pasar { facingMode }.
+        // Confirmación: el mismo código debe leerse CONFIRM_READS veces seguidas.
+        // Una lectura espuria de ruido casi nunca se repite idéntica.
+        const now = Date.now();
+        const pend = pendingReadRef.current;
+        if (pend && pend.code === key && now - pend.last <= CONFIRM_WINDOW_MS) {
+          pend.count += 1;
+          pend.last = now;
+        } else {
+          pendingReadRef.current = { code: key, count: 1, last: now };
+        }
+        if ((pendingReadRef.current?.count ?? 0) >= CONFIRM_READS) {
+          pendingReadRef.current = null;
+          handleDetected(text, { format: formatName });
+        }
+      };
+
+      // Solo cámara TRASERA. Con { facingMode: "environment" } (ideal) algunos Android
+      // abren la frontal; con "exact" se fuerza la trasera o falla (y entonces
+      // caemos al plan B por deviceId). NO pasar un string: se toma como deviceId.
+      pendingReadRef.current = null;
       try {
-        await inst.start({ facingMode: scannerConfig.facingMode }, startConfig, onOk, onFrameError);
+        await inst.start({ facingMode: { exact: "environment" } }, startConfig, onOk, onFrameError);
       } catch (firstErr) {
         const n =
           firstErr && typeof firstErr === "object" && "name" in firstErr
             ? String((firstErr as { name: unknown }).name)
             : "";
-        if (n === "NotAllowedError" || n === "NotFoundError") throw firstErr;
-        // Fallback 1: sin aspectRatio/qrbox (algunos dispositivos rechazan la resolución).
-        try {
-          await inst.start(
-            { facingMode: scannerConfig.facingMode },
-            { fps: 10 },
-            onOk,
-            onFrameError
-          );
-        } catch {
-          // Fallback 2: usar el primer deviceId que reporte el sistema.
-          const cams = (await (
-            mod as unknown as {
-              Html5Qrcode: { getCameras: () => Promise<{ id: string; label: string }[]> };
-            }
-          ).Html5Qrcode.getCameras()) as { id: string; label: string }[];
-          if (!cams.length) throw firstErr;
-          const back = cams.find((c) => /back|rear|trasera|environment/i.test(c.label));
-          await inst.start((back ?? cams[cams.length - 1]).id, { fps: 10 }, onOk, onFrameError);
-        }
+        if (n === "NotAllowedError") throw firstErr;
+
+        // Plan B: elegir la cámara trasera por deviceId, descartando las frontales.
+        const cams = await lib.Html5Qrcode.getCameras();
+        if (!cams.length) throw firstErr;
+        const notFront = cams.filter((c) => !/front|user|frontal|delantera|selfie/i.test(c.label));
+        const pool = notFront.length ? notFront : cams;
+        const back = pool.find((c) => /back|rear|trasera|environment/i.test(c.label)) ?? pool[0];
+        await inst.start(back.id, { ...startConfig }, onOk, onFrameError);
       }
 
-      // Activar torch si estaba habilitado.
-      if (scannerConfig.torchOn) {
-        try {
-          await inst.applyVideoConstraints({ advanced: [{ torch: true } as MediaTrackConstraintSet] });
-        } catch {
-          // ignore: algunos dispositivos no soportan torch.
-        }
+      // Resolución alta + enfoque continuo (+ linterna si estaba activa).
+      try {
+        await inst.applyVideoConstraints(buildVideoConstraints(configRef.current.torchOn));
+      } catch {
+        // ignore: no todos los dispositivos soportan estas constraints.
       }
 
       setCameraReady(true);
@@ -327,7 +385,7 @@ export default function BarcodeScanner({
       setError(msg);
       setCameraReady(false);
     }
-  }, [handleDetected, scannerConfig.facingMode, scannerConfig.torchOn]);
+  }, [handleDetected]);
 
   const stopScanner = useCallback(async () => {
     const inst = html5QrRef.current as {
@@ -368,26 +426,12 @@ export default function BarcodeScanner({
     } | null;
     if (inst && typeof inst.applyVideoConstraints === "function") {
       try {
-        await inst.applyVideoConstraints({
-          advanced: [{ torch: next } as MediaTrackConstraintSet],
-        });
+        await inst.applyVideoConstraints(buildVideoConstraints(next));
       } catch {
         // ignore
       }
     }
   }, [onScannerConfigChange, scannerConfig.torchOn]);
-
-  const switchCamera = useCallback(() => {
-    const next: ScannerConfig["facingMode"] =
-      scannerConfig.facingMode === "environment" ? "user" : "environment";
-    onScannerConfigChange({ facingMode: next });
-    // Re-iniciar con la nueva cámara.
-    void stopScanner().then(() => {
-      setTimeout(() => {
-        void startScanner();
-      }, 200);
-    });
-  }, [onScannerConfigChange, scannerConfig.facingMode, startScanner, stopScanner]);
 
   // --- Limpieza al desmontar ---
   useEffect(() => {
@@ -447,14 +491,6 @@ export default function BarcodeScanner({
             title="Encender/apagar linterna"
           >
             <FlashlightIcon className="inline h-4 w-4" /> Torch
-          </button>
-          <button
-            type="button"
-            onClick={switchCamera}
-            className="rounded-md border border-warehouse-border px-2 py-1 text-xs text-warehouse-muted"
-            title="Cambiar cámara"
-          >
-            <Camera className="inline h-4 w-4" /> Cambiar
           </button>
           <button
             type="button"
