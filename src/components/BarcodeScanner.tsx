@@ -273,7 +273,27 @@ export default function BarcodeScanner({
       setIsRunning(true);
       setIsPaused(false);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "No se pudo iniciar la cámara";
+      // html5-qrcode rechaza con strings u objetos DOMException, no siempre Error.
+      const raw =
+        typeof e === "string"
+          ? e
+          : e && typeof e === "object" && "message" in e
+          ? String((e as { message: unknown }).message)
+          : "";
+      const name =
+        e && typeof e === "object" && "name" in e
+          ? String((e as { name: unknown }).name)
+          : "";
+      let msg = "No se pudo iniciar la cámara";
+      if (name === "NotAllowedError" || /permission|denied|allowed/i.test(raw)) {
+        msg = "Permiso de cámara denegado. Ve a Ajustes > Apps > Serial Data > Permisos y activa Cámara.";
+      } else if (name === "NotFoundError" || /no camera|not found|requested device/i.test(raw)) {
+        msg = "No se encontró ninguna cámara en el dispositivo.";
+      } else if (name === "NotReadableError" || /could not start video|in use/i.test(raw)) {
+        msg = "La cámara está en uso por otra app o no se pudo abrir. Ciérrala e intenta de nuevo.";
+      } else if (raw) {
+        msg = `No se pudo iniciar la cámara: ${raw}`;
+      }
       setError(msg);
       setCameraReady(false);
     }
