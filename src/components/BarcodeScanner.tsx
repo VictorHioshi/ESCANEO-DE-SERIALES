@@ -471,12 +471,19 @@ export default function BarcodeScanner({
 
       {/* Región del video del escáner */}
       <div
-        id={containerId}
         className="relative mx-auto w-full max-w-md overflow-hidden rounded-lg border border-warehouse-border bg-black"
         style={{ aspectRatio: "4 / 3", minHeight: 240 }}
       >
+        {/*
+          IMPORTANTE: este div lo manipula html5-qrcode directamente (inyecta <video>,
+          canvas, etc.). React NO debe renderizar hijos aquí, o al iniciar/detener la
+          cámara falla con "removeChild ... not a child of this node".
+        */}
+        <div id={containerId} className="h-full w-full" />
+
+        {/* Cartel de cámara apagada: hermano del contenedor, no hijo. */}
         {!isRunning && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-warehouse-muted">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black text-warehouse-muted">
             <CameraOff className="h-8 w-8" />
             <p className="text-sm">Cámara apagada</p>
             <button
