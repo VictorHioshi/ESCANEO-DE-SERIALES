@@ -220,14 +220,8 @@ export default function BarcodeScanner({
     try {
       // Carga dinámica para no romper SSR/SSG.
       const mod = await import("html5-qrcode");
-      // Html5Qrcode es una clase (constructor) con métodos estáticos como getCameras().
-      type Html5QrcodeCtorType = (new (id: string) => unknown) & {
-        getCameras: () => Promise<Array<{ id: string; label?: string }>>;
-      };
-      const Html5QrcodeCtor = (
-        mod as unknown as { Html5Qrcode: Html5QrcodeCtorType }
-      ).Html5Qrcode;
-      const html5Qr = new Html5QrcodeCtor(containerId);
+      const Html5Qrcode = (mod as unknown as { Html5Qrcode: new (id: string) => unknown }).Html5Qrcode;
+      const html5Qr = new Html5Qrcode(containerId);
       html5QrRef.current = html5Qr;
 
       // TypeScript: el módulo no expone tipos oficiales; usamos cast.
@@ -239,7 +233,7 @@ export default function BarcodeScanner({
       };
       type ScannerInstance = {
         start: (
-          cameraIdOrFacingMode: string,
+          cameraIdOrConfig: string | MediaTrackConstraints,
           config: StartConfig,
           onSuccess: (text: string, result?: { format?: string }) => void,
           onError?: (err: unknown) => void
@@ -257,90 +251,41 @@ export default function BarcodeScanner({
         aspectRatio: 1.3333,
       };
 
-      const onStartSuccess = (text: string, result?: { format?: string }) =>
-        handleDetected(text, result);
-      const onStartError = () => {
+      const onFrameError = () => {
         // Errores silenciosos por frame: html5-qrcode emite muchos.
       };
+      const onOk = (text: string, result?: { format?: string }) =>
+        handleDetected(text, result);
 
-      // --- Enumeración de cámaras para evitar OverconstrainedError ---
-      // html5-qrcode convierte facingMode "environment" en { exact: "environment" }
-      // que falla en WebView de Honor/Huawei/MagicOS porque no exponen cameras
-      // con label "environment". Solución: enumerar con getCameras() y elegir por ID.
-      let cameras: Array<{ id: string; label?: string }> = [];
+      // IMPORTANTE: un string se interpreta como deviceId exacto -> OverconstrainedError.
+      // Para elegir cámara frontal/trasera hay que pasar { facingMode }.
       try {
-        cameras = await Html5QrcodeCtor.getCameras();
-      } catch {
-        // Si falla la enumeración, usamos facingMode como fallback.
-      }
-
-      // Heurística para detectar cámara trasera por label.
-      const backKeywords = /back|rear|environment|trasera|posterior/i;
-      let selectedCameraId: string | null = null;
-      if (cameras.length > 0) {
-        const preferred =
-          cameras.find((c) => c.label && backKeywords.test(c.label)) ??
-          cameras[cameras.length - 1]; // si no encuentra "back", usar la última.
-        selectedCameraId = preferred.id;
-      }
-
-      // Intentar iniciar con cameraId (preferido) o facingMode (fallback).
-      // Siempre envolvemos en try/catch para reintentar con fallback progresivo.
-      const tryStart = async (attempt: "cameraId" | "facingEnv" | "facingUser" | "firstCamera"): Promise<void> => {
-        if (attempt === "cameraId" && selectedCameraId) {
-          await inst.start(selectedCameraId, startConfig, onStartSuccess, onStartError);
-        } else if (attempt === "facingEnv") {
-          await inst.start("environment", startConfig, onStartSuccess, onStartError);
-        } else if (attempt === "facingUser") {
-          await inst.start("user", startConfig, onStartSuccess, onStartError);
-        } else if (attempt === "firstCamera" && cameras.length > 0) {
-          await inst.start(cameras[0].id, startConfig, onStartSuccess, onStartError);
-        } else {
-          throw new Error("No hay cámaras disponibles para iniciar.");
-        }
-      };
-
-      // Secuencia de intentos: cameraId -> facingEnv -> facingUser -> firstCamera.
-      // Cada fallback solo se prueba si el anterior lanza OverconstrainedError.
-      const attempts: Array<"cameraId" | "facingEnv" | "facingUser" | "firstCamera"> = [
-        "cameraId",
-        "facingEnv",
-        "facingUser",
-        "firstCamera",
-      ];
-      let started = false;
-      let lastErr: unknown = null;
-      for (const attempt of attempts) {
+        await inst.start({ facingMode: scannerConfig.facingMode }, startConfig, onOk, onFrameError);
+      } catch (firstErr) {
+        const n =
+          firstErr && typeof firstErr === "object" && "name" in firstErr
+            ? String((firstErr as { name: unknown }).name)
+            : "";
+        if (n === "NotAllowedError" || n === "NotFoundError") throw firstErr;
+        // Fallback 1: sin aspectRatio/qrbox (algunos dispositivos rechazan la resolución).
         try {
-          await tryStart(attempt);
-          started = true;
-          break;
-        } catch (err) {
-          lastErr = err;
-          const errName =
-            err && typeof err === "object" && "name" in err
-              ? String((err as { name: unknown }).name)
-              : "";
-          const errRaw =
-            typeof err === "string"
-              ? err
-              : err && typeof err === "object" && "message" in err
-                ? String((err as { message: unknown }).message)
-                : "";
-          // Solo reintentar si es OverconstrainedError o constraint-related.
-          const isOverconstrained =
-            errName === "OverconstrainedError" ||
-            errName === "ConstraintNotSatisfiedError" ||
-            /overconstrained|constraint|not\s*satisf/i.test(errRaw);
-          if (!isOverconstrained) {
-            // Otro tipo de error (NotAllowed, NotReadable, etc.): propagar.
-            throw err;
-          }
-          // Continuar con el siguiente intento.
+          await inst.start(
+            { facingMode: scannerConfig.facingMode },
+            { fps: 10 },
+            onOk,
+            onFrameError
+          );
+        } catch {
+          // Fallback 2: usar el primer deviceId que reporte el sistema.
+          const cams = (await (
+            mod as unknown as {
+              Html5Qrcode: { getCameras: () => Promise<{ id: string; label: string }[]> };
+            }
+          ).Html5Qrcode.getCameras()) as { id: string; label: string }[];
+          if (!cams.length) throw firstErr;
+          const back = cams.find((c) => /back|rear|trasera|environment/i.test(c.label));
+          await inst.start((back ?? cams[cams.length - 1]).id, { fps: 10 }, onOk, onFrameError);
         }
-      }
-      if (!started) {
-        throw lastErr ?? new Error("No se pudo iniciar ninguna cámara tras varios intentos.");
       }
 
       // Activar torch si estaba habilitado.
@@ -374,8 +319,8 @@ export default function BarcodeScanner({
         msg = "No se encontró ninguna cámara en el dispositivo.";
       } else if (name === "NotReadableError" || /could not start video|in use/i.test(raw)) {
         msg = "La cámara está en uso por otra app o no se pudo abrir. Ciérrala e intenta de nuevo.";
-      } else if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError" || /overconstrained|constraint/i.test(raw)) {
-        msg = "La cámara no soporta las restricciones solicitadas (facingMode o resolución). Se intentaron varias cámaras sin éxito. Reinicia la app e intenta de nuevo.";
+      } else if (name === "OverconstrainedError" || /overconstrained/i.test(raw)) {
+        msg = "La cámara no admite la configuración pedida. Prueba el botón de cambiar cámara.";
       } else if (raw) {
         msg = `No se pudo iniciar la cámara: ${raw}`;
       }
