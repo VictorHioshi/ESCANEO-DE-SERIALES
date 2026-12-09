@@ -91,6 +91,11 @@ export interface ScannerConfig {
   torchOn: boolean;
   /** Id de cámara seleccionada (facingMode user/environment). */
   facingMode: "environment" | "user";
+  /**
+   * Registrar SOLO los códigos rotulados como S/N / Serial / N° de serie (usa OCR).
+   * Si falta (estado guardado de versiones anteriores) se considera activado.
+   */
+  serialOnly?: boolean;
 }
 
 /** Estructura persistida en localStorage. */

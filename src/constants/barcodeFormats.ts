@@ -23,20 +23,20 @@ export const BARCODE_ABBREVIATIONS: Record<BarcodeFormatId, string> = {
 };
 
 /**
- * Formatos habilitados en el escáner.
- *
- * Orientado a SERIALES de producto: Code 128 / Code 39 / Code 93 y 2D (QR, DataMatrix,
- * PDF417, Aztec). Se dejan FUERA a propósito EAN-13, EAN-8, UPC-A, UPC-E, ITF y CODABAR:
- * son códigos de producto (no seriales) y, al estar activos, el motor los "detecta"
- * con frecuencia en ruido o en otros artículos del encuadre (falsos positivos).
- *
- * Si tus seriales SÍ vienen en EAN/UPC/ITF, agrégalos aquí de nuevo.
- * Los nombres deben coincidir con Html5QrcodeSupportedFormats de html5-qrcode.
+ * Lista completa de formatos habilitados para el escáner universal.
+ * Cubre 1D (CODE_128, CODE_39, EAN, ITF, CODABAR...) y 2D (QR, DataMatrix, PDF417, Aztec).
  */
 export const ENABLED_BARCODE_FORMATS: BarcodeFormatId[] = [
   "CODE_128",
   "CODE_39",
   "CODE_93",
+  "EAN_13",
+  "EAN_8",
+  "UPC_A",
+  "UPC_E",
+  "ITF",
+  "ITF_14",
+  "CODABAR",
   "QR_CODE",
   "DATA_MATRIX",
   "PDF_417",
@@ -89,9 +89,17 @@ export function normalizeFormat(input: string | undefined | null): BarcodeFormat
   if (upper in FORMAT_ALIASES) {
     return FORMAT_ALIASES[upper];
   }
-  // Búsqueda tolerante: si el texto contiene el nombre del formato.
-  for (const alias of Object.keys(FORMAT_ALIASES)) {
-    if (upper.includes(alias)) {
+  // zxing-wasm devuelve nombres como "EAN-13", "UPC-A", "QRCode", "Code128", "DataMatrix":
+  // quitamos guiones/espacios/guiones bajos para compararlos con los alias.
+  const compact = upper.replace(/[^A-Z0-9]/g, "");
+  if (compact in FORMAT_ALIASES) {
+    return FORMAT_ALIASES[compact];
+  }
+  // Búsqueda tolerante: si el texto contiene el nombre del formato (p. ej. "MicroQRCode").
+  // Primero los alias más largos, para que "ITF14" no caiga en "ITF".
+  const aliases = Object.keys(FORMAT_ALIASES).sort((a, b) => b.length - a.length);
+  for (const alias of aliases) {
+    if (upper.includes(alias) || compact.includes(alias)) {
       return FORMAT_ALIASES[alias];
     }
   }

@@ -33,3 +33,6 @@ yarn-error.log*
 
 # capacitor
 /.capacitor
+
+# archivos pesados del escáner (OCR/WASM): los copia scripts/copy-vision-assets.mjs
+/public/vision/

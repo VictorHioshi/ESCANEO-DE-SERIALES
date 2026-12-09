@@ -16,29 +16,15 @@ import type {
   NormalizedScan,
   ScannerConfig,
 } from "@/types/scanner";
-import { getHtml5QrcodeSupportedFormats, normalizeFormat } from "@/constants/barcodeFormats";
+import { normalizeFormat } from "@/constants/barcodeFormats";
+import {
+  SerialScanEngine,
+  type EngineStats,
+  type EngineStatus,
+  type OverlayItem,
+  type SerialHit,
+} from "@/lib/serialScanEngine";
 import { reconcileScan } from "@/utils/serialNormalizer";
-
-/** Lecturas idénticas consecutivas necesarias para aceptar un código (filtra falsos positivos). */
-const CONFIRM_READS = 2;
-/** Ventana máxima entre lecturas consecutivas del mismo código para contarlas juntas. */
-const CONFIRM_WINDOW_MS = 1500;
-
-/**
- * Constraints de video: más resolución (los códigos 1D finos lo necesitan) y
- * enfoque continuo. Se aplican siempre juntos porque applyConstraints reemplaza
- * las anteriores (si se aplicara solo la linterna, se perdería lo demás).
- */
-function buildVideoConstraints(torch: boolean): MediaTrackConstraints {
-  return {
-    width: { ideal: 1920 },
-    height: { ideal: 1080 },
-    advanced: [
-      { focusMode: "continuous" } as MediaTrackConstraintSet,
-      { torch } as MediaTrackConstraintSet,
-    ],
-  };
-}
 
 interface BarcodeScannerProps {
   scans: NormalizedScan[];
@@ -123,8 +109,17 @@ export default function BarcodeScanner({
   onScan,
   onScannerConfigChange,
 }: BarcodeScannerProps) {
-  const containerId = "serial-data-scanner-region";
-  const html5QrRef = useRef<unknown>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const engineRef = useRef<SerialScanEngine | null>(null);
+  const [overlay, setOverlay] = useState<{ items: OverlayItem[]; w: number; h: number }>({
+    items: [],
+    w: 0,
+    h: 0,
+  });
+  const [engineStatus, setEngineStatus] = useState<EngineStatus>({ kind: "idle" });
+  const [engineStats, setEngineStats] = useState<EngineStats>({ decodeMs: null, ocrMs: null });
+  const [videoAspect, setVideoAspect] = useState<string>("4 / 3");
   const [isRunning, setIsRunning] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
@@ -149,7 +144,6 @@ export default function BarcodeScanner({
   const configRef = useRef<ScannerConfig>(scannerConfig);
   const lastCodeTimeRef = useRef<Map<string, number>>(new Map());
   const pausedRef = useRef<boolean>(false);
-  const pendingReadRef = useRef<{ code: string; count: number; last: number } | null>(null);
 
   useEffect(() => {
     scansRef.current = scans;
@@ -235,200 +229,144 @@ export default function BarcodeScanner({
     [beepDuplicate, beepNew, onScan]
   );
 
-  // --- Inicialización del escáner ---
+  // La callback del motor siempre usa la versión más reciente de handleDetected.
+  const handleDetectedRef = useRef(handleDetected);
+  useEffect(() => {
+    handleDetectedRef.current = handleDetected;
+  }, [handleDetected]);
+
+  // --- Inicio de cámara + motor de análisis ---
   const startScanner = useCallback(async () => {
     setError(null);
-    if (typeof window === "undefined") return;
+    const video = videoRef.current;
+    if (!video) return;
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setError("Este dispositivo o navegador no permite acceder a la cámara.");
+      return;
+    }
     try {
-      // Carga dinámica para no romper SSR/SSG.
-      const mod = await import("html5-qrcode");
-      const lib = mod as unknown as {
-        Html5Qrcode: (new (
-          id: string,
-          cfg?: {
-            formatsToSupport?: number[];
-            verbose?: boolean;
-            useBarCodeDetectorIfSupported?: boolean;
-          }
-        ) => unknown) & {
-          getCameras: () => Promise<{ id: string; label: string }[]>;
-        };
-        Html5QrcodeSupportedFormats: Record<string, number>;
-      };
-      // formatsToSupport va en el CONSTRUCTOR y son números del enum de la librería.
-      // Sin esto el motor intenta TODOS los formatos (EAN/UPC/ITF...) y da falsos positivos.
-      const formatsToSupport = getHtml5QrcodeSupportedFormats()
-        .map((name) => lib.Html5QrcodeSupportedFormats[name])
-        .filter((v): v is number => typeof v === "number");
-      const html5Qr = new lib.Html5Qrcode(containerId, {
-        formatsToSupport,
-        verbose: false,
-        useBarCodeDetectorIfSupported: true,
-      });
-      html5QrRef.current = html5Qr;
-
-      // TypeScript: el módulo no expone tipos oficiales; usamos cast.
-      type StartConfig = {
-        fps: number;
-        qrbox?:
-          | { width: number; height: number }
-          | ((viewfinderWidth: number, viewfinderHeight: number) => { width: number; height: number });
-        aspectRatio?: number;
-        formatsToSupport?: number[];
-      };
-      type ScanEngineResult = { result?: { format?: { formatName?: string } } };
-      type ScannerInstance = {
-        start: (
-          cameraIdOrConfig: string | MediaTrackConstraints,
-          config: StartConfig,
-          onSuccess: (text: string, result?: ScanEngineResult) => void,
-          onError?: (err: unknown) => void
-        ) => Promise<void>;
-        applyVideoConstraints: (constraints: MediaTrackConstraints) => Promise<void>;
-        stop: () => Promise<void>;
-        pause: (shouldPause?: boolean) => void;
-        resume: () => void;
-      };
-
-      const inst = html5Qr as ScannerInstance;
-      const startConfig: StartConfig = {
-        fps: 12,
-        // Franja ancha: los códigos 1D (Code 128/39) son largos y bajos.
-        qrbox: (vw, vh) => ({
-          width: Math.max(50, Math.floor(vw * 0.9)),
-          height: Math.max(50, Math.floor(vh * 0.5)),
-        }),
-        aspectRatio: 1.3333,
-      };
-
-      const onFrameError = () => {
-        // Errores silenciosos por frame: html5-qrcode emite muchos.
-      };
-      const onOk = (text: string, res?: ScanEngineResult) => {
-        // El formato real viene en result.result.format.formatName (antes se leía mal -> "UNK").
-        const formatName = res?.result?.format?.formatName;
-        const key = text.trim();
-        if (!key) return;
-
-        // Confirmación: el mismo código debe leerse CONFIRM_READS veces seguidas.
-        // Una lectura espuria de ruido casi nunca se repite idéntica.
-        const now = Date.now();
-        const pend = pendingReadRef.current;
-        if (pend && pend.code === key && now - pend.last <= CONFIRM_WINDOW_MS) {
-          pend.count += 1;
-          pend.last = now;
-        } else {
-          pendingReadRef.current = { code: key, count: 1, last: now };
-        }
-        if ((pendingReadRef.current?.count ?? 0) >= CONFIRM_READS) {
-          pendingReadRef.current = null;
-          handleDetected(text, { format: formatName });
-        }
-      };
-
-      // Solo cámara TRASERA. Con { facingMode: "environment" } (ideal) algunos Android
-      // abren la frontal; con "exact" se fuerza la trasera o falla (y entonces
-      // caemos al plan B por deviceId). NO pasar un string: se toma como deviceId.
-      pendingReadRef.current = null;
+      const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+      let stream: MediaStream;
       try {
-        await inst.start({ facingMode: { exact: "environment" } }, startConfig, onOk, onFrameError);
+        // Solo cámara TRASERA: "exact" obliga a usarla (con "ideal" algunos Android abren la frontal).
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { ...size, facingMode: { exact: "environment" } },
+          audio: false,
+        });
       } catch (firstErr) {
-        const n =
-          firstErr && typeof firstErr === "object" && "name" in firstErr
-            ? String((firstErr as { name: unknown }).name)
-            : "";
-        if (n === "NotAllowedError") throw firstErr;
-
-        // Plan B: elegir la cámara trasera por deviceId, descartando las frontales.
-        const cams = await lib.Html5Qrcode.getCameras();
-        if (!cams.length) throw firstErr;
-        const notFront = cams.filter((c) => !/front|user|frontal|delantera|selfie/i.test(c.label));
-        const pool = notFront.length ? notFront : cams;
-        const back = pool.find((c) => /back|rear|trasera|environment/i.test(c.label)) ?? pool[0];
-        await inst.start(back.id, { ...startConfig }, onOk, onFrameError);
+        const n = firstErr instanceof DOMException ? firstErr.name : "";
+        if (n === "NotAllowedError" || n === "SecurityError") throw firstErr;
+        // Plan B: elegir una cámara por deviceId, descartando las frontales.
+        const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
+          (d) => d.kind === "videoinput"
+        );
+        if (!devices.length) throw firstErr;
+        const notFront = devices.filter((d) => !/front|user|frontal|delantera|selfie/i.test(d.label));
+        const pool = notFront.length ? notFront : devices;
+        const back = pool.find((d) => /back|rear|trasera|environment/i.test(d.label)) ?? pool[0];
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { ...size, deviceId: { exact: back.deviceId } },
+          audio: false,
+        });
       }
 
-      // Resolución alta + enfoque continuo (+ linterna si estaba activa).
+      streamRef.current = stream;
+      video.srcObject = stream;
+      await video.play();
+
+      // El recuadro toma la proporción real del video (así el overlay coincide exacto).
+      if (video.videoWidth && video.videoHeight) {
+        setVideoAspect(`${video.videoWidth} / ${video.videoHeight}`);
+      }
+
+      // Enfoque continuo (+ linterna si estaba activa). Opcional: no todos lo soportan.
       try {
-        await inst.applyVideoConstraints(buildVideoConstraints(configRef.current.torchOn));
+        await stream.getVideoTracks()[0].applyConstraints({
+          advanced: [
+            { focusMode: "continuous" } as MediaTrackConstraintSet,
+            { torch: configRef.current.torchOn } as MediaTrackConstraintSet,
+          ],
+        });
       } catch {
-        // ignore: no todos los dispositivos soportan estas constraints.
+        // ignore
       }
+
+      const engine = new SerialScanEngine(
+        video,
+        {
+          onSerial: (hit: SerialHit) =>
+            handleDetectedRef.current(hit.text, { format: hit.format }),
+          onOverlay: (items, w, h) => setOverlay({ items, w, h }),
+          onStatus: setEngineStatus,
+          onStats: setEngineStats,
+        },
+        { serialOnly: () => configRef.current.serialOnly !== false }
+      );
+      engineRef.current = engine;
+      engine.setPaused(pausedRef.current);
+      engine.start();
 
       setCameraReady(true);
       setIsRunning(true);
       setIsPaused(false);
     } catch (e) {
-      // html5-qrcode rechaza con strings u objetos DOMException, no siempre Error.
-      const raw =
-        typeof e === "string"
-          ? e
-          : e && typeof e === "object" && "message" in e
-          ? String((e as { message: unknown }).message)
-          : "";
-      const name =
-        e && typeof e === "object" && "name" in e
-          ? String((e as { name: unknown }).name)
-          : "";
+      // getUserMedia rechaza con DOMException; mapeamos a mensajes entendibles.
+      const name = e instanceof DOMException || (e && typeof e === "object" && "name" in e)
+        ? String((e as { name: unknown }).name)
+        : "";
+      const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
       let msg = "No se pudo iniciar la cámara";
-      if (name === "NotAllowedError" || /permission|denied|allowed/i.test(raw)) {
+      if (name === "NotAllowedError" || name === "SecurityError") {
         msg = "Permiso de cámara denegado. Ve a Ajustes > Apps > Serial Data > Permisos y activa Cámara.";
-      } else if (name === "NotFoundError" || /no camera|not found|requested device/i.test(raw)) {
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
         msg = "No se encontró ninguna cámara en el dispositivo.";
-      } else if (name === "NotReadableError" || /could not start video|in use/i.test(raw)) {
+      } else if (name === "NotReadableError" || name === "TrackStartError") {
         msg = "La cámara está en uso por otra app o no se pudo abrir. Ciérrala e intenta de nuevo.";
-      } else if (name === "OverconstrainedError" || /overconstrained/i.test(raw)) {
-        msg = "La cámara no admite la configuración pedida. Prueba el botón de cambiar cámara.";
+      } else if (name === "OverconstrainedError") {
+        msg = "La cámara no admite la configuración pedida. Vuelve a intentarlo.";
       } else if (raw) {
         msg = `No se pudo iniciar la cámara: ${raw}`;
       }
       setError(msg);
       setCameraReady(false);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
     }
-  }, [handleDetected]);
+  }, []);
 
   const stopScanner = useCallback(async () => {
-    const inst = html5QrRef.current as {
-      stop?: () => Promise<void>;
-    } | null;
-    if (inst && typeof inst.stop === "function") {
-      try {
-        await inst.stop();
-      } catch {
-        // ignore
-      }
-    }
-    html5QrRef.current = null;
+    engineRef.current?.stop();
+    engineRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setOverlay({ items: [], w: 0, h: 0 });
+    setEngineStatus({ kind: "idle" });
+    setEngineStats({ decodeMs: null, ocrMs: null });
     setIsRunning(false);
     setCameraReady(false);
   }, []);
 
   const togglePause = useCallback(() => {
-    const inst = html5QrRef.current as {
-      pause?: (v?: boolean) => void;
-      resume?: () => void;
-    } | null;
-    if (!inst) return;
-    if (isPaused) {
-      inst.resume?.();
-      setIsPaused(false);
-    } else {
-      inst.pause?.(true);
-      setIsPaused(true);
-    }
+    const next = !isPaused;
+    engineRef.current?.setPaused(next);
+    setIsPaused(next);
   }, [isPaused]);
 
   const toggleTorch = useCallback(async () => {
     const next = !scannerConfig.torchOn;
     onScannerConfigChange({ torchOn: next });
-    const inst = html5QrRef.current as {
-      applyVideoConstraints?: (c: MediaTrackConstraints) => Promise<void>;
-    } | null;
-    if (inst && typeof inst.applyVideoConstraints === "function") {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track) {
       try {
-        await inst.applyVideoConstraints(buildVideoConstraints(next));
+        await track.applyConstraints({
+          advanced: [
+            { focusMode: "continuous" } as MediaTrackConstraintSet,
+            { torch: next } as MediaTrackConstraintSet,
+          ],
+        });
       } catch {
-        // ignore
+        // ignore: algunos dispositivos no soportan torch.
       }
     }
   }, [onScannerConfigChange, scannerConfig.torchOn]);
@@ -505,19 +443,49 @@ export default function BarcodeScanner({
         </div>
       </header>
 
-      {/* Región del video del escáner */}
+      {/* Región del video del escáner.
+          Sin esquinas redondeadas/overflow-hidden sobre el <video>: en algunos Android
+          provoca franjas verdes o negras en la imagen. */}
       <div
-        className="relative mx-auto w-full max-w-md overflow-hidden rounded-lg border border-warehouse-border bg-black"
-        style={{ aspectRatio: "4 / 3", minHeight: 240 }}
+        className="relative mx-auto w-full max-w-md border border-warehouse-border bg-black"
+        style={{ aspectRatio: videoAspect, minHeight: 240 }}
       >
-        {/*
-          IMPORTANTE: este div lo manipula html5-qrcode directamente (inyecta <video>,
-          canvas, etc.). React NO debe renderizar hijos aquí, o al iniciar/detener la
-          cámara falla con "removeChild ... not a child of this node".
-        */}
-        <div id={containerId} className="h-full w-full" />
+        <video
+          ref={videoRef}
+          playsInline
+          muted
+          autoPlay
+          className="absolute inset-0 h-full w-full object-cover"
+        />
 
-        {/* Cartel de cámara apagada: hermano del contenedor, no hijo. */}
+        {/* Recuadros sobre cada código detectado (coordenadas del cuadro analizado). */}
+        {isRunning && overlay.w > 0 && (
+          <svg
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            viewBox={`0 0 ${overlay.w} ${overlay.h}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            {overlay.items.map((it) => (
+              <rect
+                key={it.id}
+                x={it.box.x0 - 4}
+                y={it.box.y0 - 4}
+                width={it.box.x1 - it.box.x0 + 8}
+                height={it.box.y1 - it.box.y0 + 8}
+                fill={it.state === "serial" ? "rgba(34,197,94,0.18)" : "none"}
+                stroke={
+                  it.state === "serial" ? "#22c55e" : it.state === "other" ? "#9ca3af" : "#facc15"
+                }
+                strokeWidth={3}
+                strokeDasharray={it.state === "other" ? "6 4" : undefined}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+          </svg>
+        )}
+
+        {/* Cartel de cámara apagada */}
         {!isRunning && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black text-warehouse-muted">
             <CameraOff className="h-8 w-8" />
@@ -533,6 +501,46 @@ export default function BarcodeScanner({
         )}
       </div>
 
+      {/* Estado del análisis + filtro S/N */}
+      {isRunning && (
+        <div className="mt-2 space-y-1 text-xs">
+          <p
+            className={
+              engineStatus.kind === "ocr-unavailable" ? "text-warehouse-warn" : "text-warehouse-muted"
+            }
+          >
+            {engineStatus.kind === "loading-ocr" &&
+              "Cargando lector de etiquetas (OCR)… la primera vez tarda unos segundos."}
+            {engineStatus.kind === "analyzing" && "Leyendo la etiqueta…"}
+            {engineStatus.kind === "searching" &&
+              (scannerConfig.serialOnly !== false
+                ? "Apunta a la etiqueta: solo se registra el código rotulado S/N / Serial / N° de serie."
+                : "Modo sin filtro: se registra cualquier código detectado.")}
+            {engineStatus.kind === "ocr-unavailable" &&
+              `OCR no disponible (${engineStatus.message}). Se registran todos los códigos (modo sin filtro).`}
+          </p>
+          {(engineStats.decodeMs !== null || engineStats.ocrMs !== null) && (
+            <p className="text-[10px] text-warehouse-muted/70">
+              Velocidad: detección {engineStats.decodeMs ?? "—"} ms · OCR{" "}
+              {engineStats.ocrMs !== null ? `${engineStats.ocrMs} ms` : "—"}
+            </p>
+          )}
+          <p className="text-warehouse-muted">
+            <span className="text-[#22c55e]">■</span> serial &nbsp;
+            <span className="text-[#9ca3af]">■</span> ignorado &nbsp;
+            <span className="text-[#facc15]">■</span> analizando
+          </p>
+        </div>
+      )}
+
+      <label className="mt-2 flex items-center gap-2 text-xs text-warehouse-muted">
+        <input
+          type="checkbox"
+          checked={scannerConfig.serialOnly !== false}
+          onChange={(e) => onScannerConfigChange({ serialOnly: e.target.checked })}
+        />
+        Solo códigos con rótulo S/N / Serial (usa OCR)
+      </label>
       {error && (
         <p className="mt-2 text-sm text-warehouse-err" role="alert">
           {error}
@@ -609,10 +617,14 @@ export default function BarcodeScanner({
         </div>
       )}
 
-      {/* Formatos soportados (info colapsable) */}
+      {/* Cómo se detecta el serial (info colapsable) */}
       <details className="mt-3 text-xs text-warehouse-muted">
-        <summary className="cursor-pointer">Formatos habilitados ({getHtml5QrcodeSupportedFormats().length})</summary>
-        <p className="mt-1 font-mono">{getHtml5QrcodeSupportedFormats().join(", ")}</p>
+        <summary className="cursor-pointer">Cómo se detecta el serial</summary>
+        <p className="mt-1">
+          Se analizan todos los códigos del cuadro y se lee el texto de la etiqueta (OCR). Solo se
+          registra el código rotulado como: S/N, SN, Serial, Serial Number, Serial No., Nº de serie,
+          Número de serie o N/S. Los demás (código de producto, UPC, etc.) se ignoran.
+        </p>
       </details>
 
       {cameraReady && isRunning && (

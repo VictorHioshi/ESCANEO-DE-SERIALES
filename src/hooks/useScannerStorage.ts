@@ -36,6 +36,7 @@ const DEFAULT_SCANNER_CONFIG: ScannerConfig = {
   vibrateEnabled: true,
   torchOn: false,
   facingMode: "environment",
+  serialOnly: true,
 };
 
 function emptyState(): PersistedState {

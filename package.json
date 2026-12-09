@@ -11,19 +11,23 @@
     "type-check": "tsc --noEmit",
     "cap:sync": "npm run build && npx cap sync android",
     "cap:add:android": "npm run build && npx cap add android",
-    "cap:open:android": "npx cap open android"
+    "cap:open:android": "npx cap open android",
+    "prebuild": "node scripts/copy-vision-assets.mjs",
+    "predev": "node scripts/copy-vision-assets.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.1.2",
     "@capacitor/core": "^6.1.2",
     "@capacitor/filesystem": "^6.0.1",
     "@capacitor/share": "^6.0.2",
-    "html5-qrcode": "^2.3.8",
+    "@tesseract.js-data/eng": "^1.0.0",
     "lucide-react": "^0.453.0",
     "next": "14.2.15",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "tesseract.js": "^7.0.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "zxing-wasm": "^3.1.8"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.1.2",
