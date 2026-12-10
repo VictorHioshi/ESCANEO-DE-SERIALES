@@ -71,6 +71,26 @@ type TesseractWorker = import("tesseract.js").Worker;
 
 let ocrPromise: Promise<TesseractWorker> | null = null;
 
+// Progreso de la carga del OCR (para mostrar en pantalla en qué fase está o se cuelga).
+const PHASE_LABELS: Record<string, string> = {
+  "loading tesseract core": "cargando motor",
+  "initializing tesseract": "iniciando motor",
+  "loading language traineddata": "cargando idioma",
+  "loading language traineddata (from cache)": "cargando idioma (caché)",
+  "initializing api": "iniciando OCR",
+};
+type ProgressListener = (phase: string) => void;
+const progressListeners = new Set<ProgressListener>();
+let lastOcrPhase = "";
+/** Última fase conocida de la carga del OCR ("" si no empezó o ya terminó). */
+export function getOcrPhase(): string {
+  return lastOcrPhase;
+}
+export function onOcrProgress(fn: ProgressListener): () => void {
+  progressListeners.add(fn);
+  return () => progressListeners.delete(fn);
+}
+
 export function loadOcr(): Promise<TesseractWorker> {
   if (!ocrPromise) {
     ocrPromise = (async () => {
@@ -81,12 +101,23 @@ export function loadOcr(): Promise<TesseractWorker> {
         langPath: `${VISION_BASE}/tesseract/lang`,
         gzip: true,
         workerBlobURL: false,
+        logger: (m: { status?: string; progress?: number }) => {
+          if (!m.status || m.status === "recognizing text") return;
+          const label = PHASE_LABELS[m.status] ?? m.status;
+          const pct =
+            typeof m.progress === "number" && m.progress > 0 && m.progress < 1
+              ? ` ${Math.round(m.progress * 100)}%`
+              : "";
+          lastOcrPhase = `${label}${pct}`;
+          progressListeners.forEach((f) => f(lastOcrPhase));
+        },
       });
       // SPARSE_TEXT: texto suelto repartido por la etiqueta (no un párrafo continuo).
       await worker.setParameters({
         tessedit_pageseg_mode: PSM.SPARSE_TEXT,
         preserve_interword_spaces: "1",
       });
+      lastOcrPhase = "";
       return worker;
     })();
     ocrPromise.catch(() => {

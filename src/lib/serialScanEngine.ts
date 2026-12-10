@@ -9,7 +9,7 @@
  *   4. Solo emite (onSerial) los códigos rotulados como serial. Los demás se
  *      ignoran, pero se dibujan en gris para que se vea que fueron analizados.
  */
-import { detectBarcodes, loadOcr, ocrRegion } from "@/lib/vision";
+import { detectBarcodes, getOcrPhase, loadOcr, ocrRegion, onOcrProgress } from "@/lib/vision";
 import {
   ocrRegionFor,
   pickSerialBarcodes,
@@ -22,13 +22,14 @@ export type OverlayState = "serial" | "other" | "pending";
 export interface OverlayItem {
   id: string;
   text: string;
+  format: string;
   state: OverlayState;
   box: { x0: number; y0: number; x1: number; y1: number };
 }
 
 export type EngineStatus =
   | { kind: "idle" }
-  | { kind: "loading-ocr" }
+  | { kind: "loading-ocr"; detail?: string }
   | { kind: "searching" }
   | { kind: "analyzing" }
   | { kind: "ocr-unavailable"; message: string };
@@ -36,8 +37,8 @@ export type EngineStatus =
 export interface SerialHit {
   text: string;
   format: string;
-  /** "token" / "position": validado por rótulo S/N. "unfiltered": modo sin filtro. */
-  reason: PickReason | "unfiltered";
+  /** "token" / "position": validado por rótulo S/N. "unfiltered": modo sin filtro. "manual": tocado por el usuario. */
+  reason: PickReason | "unfiltered" | "manual";
   label: string | null;
 }
 
@@ -46,6 +47,8 @@ export interface EngineStats {
   decodeMs: number | null;
   /** Duración del último OCR de etiqueta (ms). */
   ocrMs: number | null;
+  /** Último error del análisis (se muestra en pantalla para poder diagnosticar). */
+  error: string | null;
 }
 
 export interface EngineCallbacks {
@@ -62,10 +65,18 @@ export interface EngineOptions {
 
 /** Lado mayor máximo del cuadro analizado (compromiso velocidad / lectura de barras finas). */
 const MAX_SIDE = 1600;
-/** Lecturas del mismo código necesarias antes de gastar un OCR en él. */
+/** Lecturas del mismo código necesarias antes de gastar un OCR en él (rápido: 2, lento: 1). */
 const MIN_SIGHTINGS = 2;
-/** Tras este tiempo sin verse, un código "se re-arma" y puede registrarse de nuevo. */
+/** Si un cuadro tarda más que esto (teléfono lento), basta 1 lectura: el OCR ya valida. */
+const SLOW_FRAME_MS = 700;
+/** Tiempo mínimo sin verse para que un código "se re-arme" (se amplía según la velocidad). */
 const REARM_MS = 2000;
+/** Máximo que se espera a un OCR antes de darlo por fallido. */
+const OCR_TIMEOUT_MS = 45_000;
+/** Máximo que se espera a que el OCR termine de cargar antes de pasar a modo sin filtro. */
+const OCR_LOAD_TIMEOUT_MS = 120_000;
+/** Fallos de OCR seguidos tras los cuales se pasa a modo sin filtro. */
+const OCR_MAX_FAILS = 2;
 /** Un código descartado se vuelve a evaluar pasado este tiempo (por si el OCR falló). */
 const RETRY_OTHER_MS = 3500;
 const LOOP_DELAY_MS = 120;
@@ -76,6 +87,26 @@ interface Seen {
   verdict: "serial" | "other" | null;
   verdictAt: number;
   emitted: boolean;
+}
+
+function withTimeout<T>(
+  p: Promise<T>,
+  ms: number,
+  message = "el OCR no respondió a tiempo"
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
 }
 
 export class SerialScanEngine {
@@ -92,7 +123,11 @@ export class SerialScanEngine {
 
   private ocrReady = false;
   private ocrFailed: string | null = null;
-  private stats: EngineStats = { decodeMs: null, ocrMs: null };
+  private stats: EngineStats = { decodeMs: null, ocrMs: null, error: null };
+  /** Duración típica (promedio móvil) de capturar + detectar un cuadro, en ms. */
+  private cycleMs = 0;
+  private ocrFails = 0;
+  private ocrPhase = "";
 
   constructor(video: HTMLVideoElement, cb: EngineCallbacks, opts: EngineOptions) {
     this.video = video;
@@ -107,7 +142,14 @@ export class SerialScanEngine {
     this.cb.onStatus({ kind: "loading-ocr" });
 
     // Carga del OCR en segundo plano mientras ya se detectan códigos.
-    loadOcr()
+    this.ocrPhase = getOcrPhase();
+    const off = onOcrProgress((phase) => {
+      this.ocrPhase = phase;
+      if (!this.ocrReady && !this.ocrFailed && this.running) {
+        this.cb.onStatus({ kind: "loading-ocr", detail: phase });
+      }
+    });
+    withTimeout(loadOcr(), OCR_LOAD_TIMEOUT_MS, "el OCR no terminó de cargar")
       .then(() => {
         this.ocrReady = true;
       })
@@ -120,7 +162,8 @@ export class SerialScanEngine {
               : "archivos del OCR no disponibles";
         this.ocrFailed = detail;
         this.cb.onStatus({ kind: "ocr-unavailable", message: detail });
-      });
+      })
+      .finally(off);
 
     this.schedule(0);
   }
@@ -163,12 +206,17 @@ export class SerialScanEngine {
     if (this.paused) return this.schedule(250);
 
     try {
+      const tStart = performance.now();
       const frame = this.grabFrame();
       if (!frame) return this.schedule(200);
 
       const t0 = performance.now();
       const codes = await detectBarcodes(frame.image);
-      this.stats.decodeMs = Math.round(performance.now() - t0);
+      const detectDone = performance.now();
+      this.stats.decodeMs = Math.round(detectDone - t0);
+      this.cycleMs = this.cycleMs
+        ? 0.5 * this.cycleMs + 0.5 * (detectDone - tStart + LOOP_DELAY_MS)
+        : detectDone - tStart + LOOP_DELAY_MS;
       this.cb.onStats?.({ ...this.stats });
       if (!this.running || this.paused) return this.schedule(LOOP_DELAY_MS);
 
@@ -184,18 +232,30 @@ export class SerialScanEngine {
 
       this.publishOverlay(codes, frame.w, frame.h, filterOn);
       this.publishStatus(codes, filterOn);
+      if (this.stats.error) {
+        this.stats.error = null;
+        this.cb.onStats?.({ ...this.stats });
+      }
     } catch (e) {
-      // Un cuadro fallido no debe detener el escaneo.
+      // Un cuadro fallido no debe detener el escaneo, pero sí se muestra el motivo.
       console.warn("[scan] ciclo fallido:", e);
+      this.stats.error = e instanceof Error ? e.message : String(e);
+      this.cb.onStats?.({ ...this.stats });
     }
     this.schedule(LOOP_DELAY_MS);
   }
 
   /** Cuenta cuántas veces seguidas se ve cada código; re-arma los que desaparecieron. */
+  private minSightings(): number {
+    return this.cycleMs > SLOW_FRAME_MS ? 1 : MIN_SIGHTINGS;
+  }
+
   private updateSightings(codes: DetectedBarcode[], now: number) {
+    // En teléfonos lentos pasan varios segundos entre cuadros: no confundirlo con "se fue".
+    const rearm = Math.max(REARM_MS, 4 * this.cycleMs);
     for (const c of codes) {
       let rec = this.seen.get(c.text);
-      if (!rec || now - rec.lastAt > REARM_MS) {
+      if (!rec || now - rec.lastAt > rearm) {
         rec = { count: 0, lastAt: now, verdict: null, verdictAt: 0, emitted: false };
         this.seen.set(c.text, rec);
       }
@@ -212,7 +272,7 @@ export class SerialScanEngine {
   private emitUnfiltered(codes: DetectedBarcode[]) {
     for (const c of codes) {
       const rec = this.seen.get(c.text);
-      if (!rec || rec.emitted || rec.count < MIN_SIGHTINGS) continue;
+      if (!rec || rec.emitted || rec.count < this.minSightings()) continue;
       rec.emitted = true;
       rec.verdict = "serial";
       this.cb.onSerial({ text: c.text, format: c.format, reason: "unfiltered", label: null });
@@ -230,7 +290,7 @@ export class SerialScanEngine {
 
     const needsEval = codes.filter((c) => {
       const rec = this.seen.get(c.text);
-      if (!rec || rec.count < MIN_SIGHTINGS) return false;
+      if (!rec || rec.count < this.minSightings()) return false;
       if (rec.verdict === null) return true;
       return rec.verdict === "other" && now - rec.verdictAt > RETRY_OTHER_MS;
     });
@@ -239,7 +299,21 @@ export class SerialScanEngine {
     this.cb.onStatus({ kind: "analyzing" });
     const region = ocrRegionFor(codes, w, h);
     const t1 = performance.now();
-    const lines = await ocrRegion(this.canvas, region);
+    let lines;
+    try {
+      lines = await withTimeout(ocrRegion(this.canvas, region), OCR_TIMEOUT_MS);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.stats.error = `OCR: ${msg}`;
+      this.cb.onStats?.({ ...this.stats });
+      this.ocrFails += 1;
+      if (this.ocrFails >= OCR_MAX_FAILS) {
+        this.ocrFailed = msg;
+        this.cb.onStatus({ kind: "ocr-unavailable", message: msg });
+      }
+      return;
+    }
+    this.ocrFails = 0;
     this.stats.ocrMs = Math.round(performance.now() - t1);
     this.cb.onStats?.({ ...this.stats });
     const picks = pickSerialBarcodes(codes, lines);
@@ -250,7 +324,7 @@ export class SerialScanEngine {
       if (!rec) continue;
       // Solo actualizamos los que se evaluaron (los demás aún no tienen suficientes lecturas).
       if (!needsEval.includes(c) && rec.verdict !== null) continue;
-      if (rec.count < MIN_SIGHTINGS) continue;
+      if (rec.count < this.minSightings()) continue;
 
       const pick = pickedIds.get(c.id);
       rec.verdict = pick ? "serial" : "other";
@@ -265,6 +339,29 @@ export class SerialScanEngine {
         });
       }
     }
+    // El OCR puede tardar segundos: lo que seguía en cuadro no debe contarse como ausente.
+    const after = Date.now();
+    for (const c of codes) {
+      const rec = this.seen.get(c.text);
+      if (rec) rec.lastAt = after;
+    }
+  }
+
+  /** El usuario tocó un recuadro: se registra tal cual, sin esperar al OCR. */
+  registerManually(text: string, format: string) {
+    const rec = this.seen.get(text) ?? {
+      count: 1,
+      lastAt: Date.now(),
+      verdict: null,
+      verdictAt: 0,
+      emitted: false,
+    };
+    rec.verdict = "serial";
+    rec.verdictAt = Date.now();
+    rec.lastAt = Date.now();
+    rec.emitted = true;
+    this.seen.set(text, rec);
+    this.cb.onSerial({ text, format, reason: "manual", label: null });
   }
 
   private publishOverlay(codes: DetectedBarcode[], w: number, h: number, filterOn: boolean) {
@@ -273,7 +370,7 @@ export class SerialScanEngine {
       let state: OverlayState = "pending";
       if (rec?.verdict === "serial") state = "serial";
       else if (rec?.verdict === "other" && filterOn) state = "other";
-      return { id: c.id, text: c.text, state, box: c.box };
+      return { id: c.id, text: c.text, format: c.format, state, box: c.box };
     });
     this.cb.onOverlay(items, w, h);
   }
@@ -282,7 +379,7 @@ export class SerialScanEngine {
     if (this.ocrFailed) {
       this.cb.onStatus({ kind: "ocr-unavailable", message: this.ocrFailed });
     } else if (filterOn && !this.ocrReady) {
-      this.cb.onStatus({ kind: "loading-ocr" });
+      this.cb.onStatus({ kind: "loading-ocr", detail: this.ocrPhase || undefined });
     } else {
       this.cb.onStatus({ kind: "searching" });
     }

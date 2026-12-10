@@ -17,6 +17,7 @@ import type {
   ScannerConfig,
 } from "@/types/scanner";
 import { normalizeFormat } from "@/constants/barcodeFormats";
+import { loadBarcodeReader, loadOcr } from "@/lib/vision";
 import {
   SerialScanEngine,
   type EngineStats,
@@ -118,7 +119,7 @@ export default function BarcodeScanner({
     h: 0,
   });
   const [engineStatus, setEngineStatus] = useState<EngineStatus>({ kind: "idle" });
-  const [engineStats, setEngineStats] = useState<EngineStats>({ decodeMs: null, ocrMs: null });
+  const [engineStats, setEngineStats] = useState<EngineStats>({ decodeMs: null, ocrMs: null, error: null });
   const [videoAspect, setVideoAspect] = useState<string>("4 / 3");
   const [isRunning, setIsRunning] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -228,6 +229,16 @@ export default function BarcodeScanner({
     },
     [beepDuplicate, beepNew, onScan]
   );
+
+  // Precarga del lector de códigos y del OCR apenas se abre la app: en teléfonos lentos la
+  // carga tarda decenas de segundos y así ya está lista cuando se toca "Iniciar cámara".
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void loadBarcodeReader().catch(() => {});
+      void loadOcr().catch(() => {});
+    }, 1200);
+    return () => clearTimeout(t);
+  }, []);
 
   // La callback del motor siempre usa la versión más reciente de handleDetected.
   const handleDetectedRef = useRef(handleDetected);
@@ -342,7 +353,7 @@ export default function BarcodeScanner({
     if (videoRef.current) videoRef.current.srcObject = null;
     setOverlay({ items: [], w: 0, h: 0 });
     setEngineStatus({ kind: "idle" });
-    setEngineStats({ decodeMs: null, ocrMs: null });
+    setEngineStats({ decodeMs: null, ocrMs: null, error: null });
     setIsRunning(false);
     setCameraReady(false);
   }, []);
@@ -466,22 +477,39 @@ export default function BarcodeScanner({
             preserveAspectRatio="none"
             aria-hidden="true"
           >
-            {overlay.items.map((it) => (
-              <rect
-                key={it.id}
-                x={it.box.x0 - 4}
-                y={it.box.y0 - 4}
-                width={it.box.x1 - it.box.x0 + 8}
-                height={it.box.y1 - it.box.y0 + 8}
-                fill={it.state === "serial" ? "rgba(34,197,94,0.18)" : "none"}
-                stroke={
-                  it.state === "serial" ? "#22c55e" : it.state === "other" ? "#9ca3af" : "#facc15"
-                }
-                strokeWidth={3}
-                strokeDasharray={it.state === "other" ? "6 4" : undefined}
-                vectorEffect="non-scaling-stroke"
-              />
-            ))}
+            {overlay.items.map((it) => {
+              const x = it.box.x0 - 4;
+              const y = it.box.y0 - 4;
+              const w = it.box.x1 - it.box.x0 + 8;
+              const h = it.box.y1 - it.box.y0 + 8;
+              return (
+                <g key={it.id}>
+                  <rect
+                    x={x}
+                    y={y}
+                    width={w}
+                    height={h}
+                    fill={it.state === "serial" ? "rgba(34,197,94,0.18)" : "none"}
+                    stroke={
+                      it.state === "serial" ? "#22c55e" : it.state === "other" ? "#9ca3af" : "#facc15"
+                    }
+                    strokeWidth={3}
+                    strokeDasharray={it.state === "other" ? "6 4" : undefined}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {/* Zona táctil ampliada: tocar el recuadro registra ese código a mano. */}
+                  <rect
+                    x={x - 50}
+                    y={y - 50}
+                    width={w + 100}
+                    height={h + 100}
+                    fill="transparent"
+                    style={{ pointerEvents: "all", cursor: "pointer" }}
+                    onClick={() => engineRef.current?.registerManually(it.text, it.format)}
+                  />
+                </g>
+              );
+            })}
           </svg>
         )}
 
@@ -510,7 +538,9 @@ export default function BarcodeScanner({
             }
           >
             {engineStatus.kind === "loading-ocr" &&
-              "Cargando lector de etiquetas (OCR)… la primera vez tarda unos segundos."}
+              `Cargando lector de etiquetas (OCR)${
+                engineStatus.detail ? `: ${engineStatus.detail}` : ""
+              }… puede tardar. Mientras tanto toca el recuadro del serial.`}
             {engineStatus.kind === "analyzing" && "Leyendo la etiqueta…"}
             {engineStatus.kind === "searching" &&
               (scannerConfig.serialOnly !== false
@@ -519,6 +549,14 @@ export default function BarcodeScanner({
             {engineStatus.kind === "ocr-unavailable" &&
               `OCR no disponible (${engineStatus.message}). Se registran todos los códigos (modo sin filtro).`}
           </p>
+          <p className="text-warehouse-text">
+            Si no se registra solo, <strong>toca el recuadro</strong> del serial.
+          </p>
+          {engineStats.error && (
+            <p className="text-warehouse-err" role="alert">
+              Error: {engineStats.error}
+            </p>
+          )}
           {(engineStats.decodeMs !== null || engineStats.ocrMs !== null) && (
             <p className="text-[10px] text-warehouse-muted/70">
               Velocidad: detección {engineStats.decodeMs ?? "—"} ms · OCR{" "}
