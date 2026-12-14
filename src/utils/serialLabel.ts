@@ -94,7 +94,7 @@ const KEYWORD_RE_LIST = KEYWORDS.map((k) => ({
   needsToken: k.needsToken,
   // Rótulo + separadores opcionales + valor opcional.
   re: new RegExp(
-    String.raw`(?<![A-Z0-9])(${k.re})${k.strict ? String.raw`(?![A-Z0-9])` : ""}[\s:.#°º=\-]*([A-Z0-9][A-Z0-9\-_/.]{3,})?`
+    String.raw`(?<![A-Z0-9])(${k.re})${k.strict ? String.raw`(?![A-Z0-9])` : ""}[\s:.#°º=*\-]*([A-Z0-9][A-Z0-9\-_/.]{3,})?`
   ),
 }));
 
@@ -104,6 +104,8 @@ const KEYWORD_RE_LIST = KEYWORDS.map((k) => ({
  */
 export function matchSerialLabel(lineText: string): LabelMatch | null {
   const text = prepText(lineText).replace(/\s+/g, " ").trim();
+  const gs1 = text.match(/\b(?:SN|S\s*\/\s*N)\s*[:\]]?\s*\(21\)\s*([A-Z0-9_./-]{4,20})/);
+  if (gs1) return { keyword: "SN(21)", token: gs1[1] };
   if (!text) return null;
 
   for (const { re, needsToken } of KEYWORD_RE_LIST) {
