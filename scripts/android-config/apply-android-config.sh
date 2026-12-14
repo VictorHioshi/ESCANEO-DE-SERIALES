@@ -69,6 +69,28 @@ else
   echo "Permisos ya presentes en AndroidManifest.xml (idempotente)."
 fi
 
+# --- Branding: vector drawable, no external asset dependencies ---
+RES="$ANDROID_DIR/app/src/main/res"
+mkdir -p "$RES/drawable"
+cat > "$RES/drawable/serial_brand.xml" <<'EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#0B1628" android:pathData="M0,0H108V108H0Z"/>
+    <path android:strokeColor="#38BDF8" android:strokeWidth="4" android:fillColor="#00000000"
+        android:pathData="M28,43V28H43 M65,28H80V43 M80,65V80H65 M43,80H28V65"/>
+    <path android:fillColor="#F1F5F9" android:pathData="M36,40H40V68H36Z M44,40H47V68H44Z M51,40H57V68H51Z M61,40H64V68H61Z M68,40H72V68H68Z"/>
+    <path android:strokeColor="#4ADE80" android:strokeWidth="3" android:pathData="M32,54H76"/>
+</vector>
+EOF
+sed -i 's|@mipmap/ic_launcher_round|@drawable/serial_brand|g; s|@mipmap/ic_launcher|@drawable/serial_brand|g' "$MANIFEST"
+# Android 12+ splash uses the same vector when the generated theme supports it.
+for theme in "$RES/values/styles.xml" "$RES/values-v31/styles.xml"; do
+  if [ -f "$theme" ]; then
+    sed -i 's|@drawable/splash|@drawable/serial_brand|g' "$theme"
+  fi
+done
+
 # --- 3. Resumen de verificación ---
 echo ""
 echo "=== Verificación ==="
