@@ -96,39 +96,16 @@ function buildPrefixRegex(): RegExp {
  *   "010761234567890021ABC123456"      -> "ABC123456"
  */
 export function extractGs1Serial(code: string): string | null {
-  // Formato con paréntesis explícitos.
-  const parenRe = /\(21\)\s*([^\(\)]+?)(?:\(\d{2,4}\)|$)/i;
-  const m1 = code.match(parenRe);
-  if (m1 && m1[1]) {
-    return m1[1].trim();
+  const explicit = code.match(/\(21\)([^()\x1d]{1,20})(?=\(\d{2,4}\)|\x1d|$)/);
+  if (explicit) {
+    const value = explicit[1].trim();
+    // A flattened numeric element may include another AI without a separator.
+    if (/^\d{18,20}$/.test(value)) return null;
+    return value || null;
   }
-  // Formato sin paréntesis: debe ir después de un AI de longitud fija.
-  // AI(01) tiene 14 dígitos de GTIN. AI(17) tiene 6 dígitos (YYMMDD). AI(10) es variable.
-  // Recorremos interpretando AIs.
-  // Estrategia: buscamos "21" como AI seguido de contenido hasta el final o FNC1.
-  // Validamos que NO sea parte de un AI(21x) -> AI(21) es siempre el serial.
-  const directRe = /(?:^|[^\d])21([A-Za-z0-9\-_]+)$/i;
-  const m2 = code.match(directRe);
-  if (m2 && m2[1]) {
-    // Validar que no sea AI(01)/(10)/(17) malinterpretado:
-    // el contenido debe iniciar tras un "21" que no esté precedido por otros dígitos que formen otro AI.
-    return m2[1].trim();
-  }
-  // Búsqueda general de AI(21) en cualquier posición sin paréntesis.
-  const anyPosRe = /21([A-Za-z0-9\-_]{4,})$/i;
-  const m3 = code.match(anyPosRe);
-  if (m3 && m3[1]) {
-    // Heurística: si justo antes del "21" hay dígitos que conforman un AI(01)+14 dígitos, es válido.
-    const beforeIdx = code.length - (m3[0].length);
-    const before = code.slice(0, beforeIdx);
-    if (/01\d{14}$/.test(before) || /17\d{6}$/.test(before) || /10[^\d]*$/.test(before)) {
-      return m3[1].trim();
-    }
-    // Si el código entero parece ser solo "21xxxx", también lo aceptamos.
-    if (/^21[A-Za-z0-9\-_]+$/i.test(code)) {
-      return m3[1].trim();
-    }
-  }
+  const fixed = code.match(/^(?:\]d2)?01\d{14}(?:(?:11|17)\d{6})*21([^\x1d]{1,20})(?:\x1d|$)/);
+  if (fixed && !/^\d{18,20}$/.test(fixed[1])) return fixed[1];
+
   return null;
 }
 
