@@ -22,4 +22,8 @@ assert.equal(matchSerialLines(labelLine,[labelLine,{...valueLine,box:{x0:200,y0:
 assert.equal(matchSerialLines(labelLine,[labelLine,valueLine,{...valueLine,text:'XYZ987654'}])?.token,null);
 assert.deepEqual(pickSerialBarcodes(codes,[labelLine,valueLine]).map(p=>p.barcode.id),['a']);
 assert.deepEqual(pickSerialBarcodes(codes,[labelLine]),[]);
-console.log('Passed '+(labels.length+12)+' serial recognition checks');
+assert.equal(matchSerialLabel('S/N: 4CE627BB5V')?.token,'4CE627BB5V');
+assert.equal(matchSerialLabel('SERIAL No. *XBBV454825*')?.token,'XBBV454825');
+assert.equal(matchSerialLabel('LOT(10)408007 SN (21)92548976456')?.token,'92548976456');
+assert.equal(matchSerialLines(labelLine,[labelLine,{text:'*XBBV454825*',box:{x0:140,y0:35,x1:280,y1:55}}])?.token,'XBBV454825');
+console.log('Passed '+(labels.length+16)+' serial recognition checks');
