@@ -215,7 +215,8 @@ export function matchSerialLines(line: OcrLine, lines: OcrLine[]): LabelMatch | 
     const gap = other.box.y0 - line.box.y1;
     const aligned = Math.abs(other.box.x0 - line.box.x0) <= 2 * h;
     const right = other.box.x0 >= line.box.x1 && other.box.x0 - line.box.x1 <= 12 * h &&
-      Math.abs(other.box.y0 - line.box.y0) <= 2 * h;
+      Math.abs(other.box.y0 - line.box.y0) <= 2 * h &&
+      (other.box.y0 <= line.box.y1 || /^\*.*\*$/.test(other.text.trim()));
     return ((gap >= -0.15 * h && gap <= 1.5 * h && aligned) || right) &&
       /^\*?[A-Z0-9][A-Z0-9_./-]{4,63}\*?$/i.test(other.text.trim()) &&
       /[0-9]/.test(other.text);
