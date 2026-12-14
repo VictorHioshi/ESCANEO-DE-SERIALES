@@ -40,8 +40,8 @@ export async function detectBarcodes(image: ImageData): Promise<DetectedBarcode[
     // Sin filtro de formatos: lo que decide qué es un serial es el rótulo S/N (OCR),
     // no el tipo de código.
     tryHarder: true,
-    tryRotate: false,
-    tryInvert: false,
+    tryRotate: true,
+    tryInvert: true,
     tryDownscale: true,
     maxNumberOfSymbols: 8,
   });
@@ -142,6 +142,7 @@ export async function ocrRegion(
   const ctx = crop.getContext("2d");
   if (!ctx) return [];
   ctx.imageSmoothingQuality = "high";
+  ctx.filter = "grayscale(1) contrast(1.25)";
   ctx.drawImage(source, region.x, region.y, region.w, region.h, 0, 0, crop.width, crop.height);
 
   const { data } = await worker.recognize(crop, {}, { blocks: true });
