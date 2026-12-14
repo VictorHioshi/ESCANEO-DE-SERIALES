@@ -223,7 +223,7 @@ export class SerialScanEngine {
       const now = Date.now();
       this.updateSightings(codes, now);
 
-      const filterOn = this.opts.serialOnly() && !this.ocrFailed;
+      const filterOn = this.opts.serialOnly();
       if (filterOn) {
         await this.evaluateWithLabels(codes, frame.w, frame.h, now);
       } else {
@@ -286,7 +286,7 @@ export class SerialScanEngine {
     h: number,
     now: number
   ) {
-    if (!this.ocrReady || !codes.length) return;
+    if (!this.ocrReady || this.ocrFailed || !codes.length) return;
 
     const needsEval = codes.filter((c) => {
       const rec = this.seen.get(c.text);
@@ -313,6 +313,7 @@ export class SerialScanEngine {
       }
       return;
     }
+    if (!this.running || this.paused) return;
     this.ocrFails = 0;
     this.stats.ocrMs = Math.round(performance.now() - t1);
     this.cb.onStats?.({ ...this.stats });
