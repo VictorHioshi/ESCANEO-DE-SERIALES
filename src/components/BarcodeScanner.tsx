@@ -393,7 +393,7 @@ export default function BarcodeScanner({
   const submitManual = useCallback(() => {
     const v = manualValue.trim();
     if (!v) return;
-    handleDetected(v, { format: "QR_CODE" }); // asumimos QR para el ingreso manual.
+    handleDetected(v, { format: "MANUAL" });
     setManualValue("");
     setShowManual(false);
   }, [handleDetected, manualValue]);
