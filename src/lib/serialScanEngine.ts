@@ -12,6 +12,7 @@
 import { detectBarcodes, getOcrPhase, loadOcr, ocrRegion, onOcrProgress } from "@/lib/vision";
 import {
   ocrRegionFor,
+  matchSerialLabel,
   pickSerialBarcodes,
   type DetectedBarcode,
   type PickReason,
@@ -38,7 +39,7 @@ export interface SerialHit {
   text: string;
   format: string;
   /** "token" / "position": validado por rótulo S/N. "unfiltered": modo sin filtro. "manual": tocado por el usuario. */
-  reason: PickReason | "unfiltered" | "manual";
+  reason: PickReason | "unfiltered" | "manual" | "ocr-text";
   label: string | null;
 }
 
@@ -121,6 +122,9 @@ export class SerialScanEngine {
   private canvas = document.createElement("canvas");
   private seen = new Map<string, Seen>();
 
+  private textCandidate: string | null = null;
+  private textEmitted: string | null = null;
+  private lastTextOcr = 0;
   private ocrReady = false;
   private ocrFailed: string | null = null;
   private stats: EngineStats = { decodeMs: null, ocrMs: null, error: null };
@@ -139,6 +143,9 @@ export class SerialScanEngine {
     if (this.running) return;
     this.running = true;
     this.seen.clear();
+    this.textCandidate = null;
+    this.textEmitted = null;
+    this.lastTextOcr = 0;
     this.cb.onStatus({ kind: "loading-ocr" });
 
     // Carga del OCR en segundo plano mientras ya se detectan códigos.
@@ -178,6 +185,7 @@ export class SerialScanEngine {
 
   setPaused(p: boolean) {
     this.paused = p;
+    this.textCandidate = null;
     if (p) this.cb.onOverlay([], 0, 0);
   }
 
@@ -286,7 +294,12 @@ export class SerialScanEngine {
     h: number,
     now: number
   ) {
-    if (!this.ocrReady || this.ocrFailed || !codes.length) return;
+    if (!this.ocrReady || this.ocrFailed) return;
+    if (!codes.length) {
+      await this.evaluateTextOnly(w, h, now);
+      return;
+    }
+    this.textCandidate = null;
 
     const needsEval = codes.filter((c) => {
       const rec = this.seen.get(c.text);
@@ -345,6 +358,43 @@ export class SerialScanEngine {
     for (const c of codes) {
       const rec = this.seen.get(c.text);
       if (rec) rec.lastAt = after;
+    }
+  }
+
+  /** OCR directo cuando no hay códigos decodificados. */
+  private async evaluateTextOnly(w: number, h: number, now: number) {
+    if (now - this.lastTextOcr < 1800) return;
+    this.lastTextOcr = now;
+    this.cb.onStatus({ kind: "analyzing" });
+    const start = performance.now();
+    try {
+      const lines = await withTimeout(ocrRegion(this.canvas, { x: 0, y: 0, w, h }), OCR_TIMEOUT_MS);
+      if (!this.running || this.paused || !this.opts.serialOnly()) return;
+      this.ocrFails = 0;
+      this.stats.ocrMs = Math.round(performance.now() - start);
+      this.cb.onStats?.({ ...this.stats });
+      const candidates = new Map<string, string>();
+      for (const line of lines) {
+        const match = matchSerialLabel(line.text);
+        if (match?.token && /[0-9]/.test(match.token) && match.token.length >= 5) {
+          candidates.set(match.token, match.keyword);
+        }
+      }
+      if (candidates.size !== 1) {
+        this.textCandidate = null;
+        return;
+      }
+      const [value, label] = [...candidates.entries()][0];
+      if (this.textCandidate === value && this.textEmitted !== value) {
+        this.textEmitted = value;
+        this.cb.onSerial({ text: value, format: "OCR_TEXT", reason: "ocr-text", label });
+      }
+      this.textCandidate = value;
+    } catch (e) {
+      this.textCandidate = null;
+      this.stats.error = "OCR: " + (e instanceof Error ? e.message : String(e));
+      this.cb.onStats?.({ ...this.stats });
+      if (++this.ocrFails >= OCR_MAX_FAILS) this.ocrFailed = this.stats.error;
     }
   }
 
