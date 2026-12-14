@@ -57,10 +57,11 @@ const PREFIX_LABELS = [
   "S.N.",
   "S.N",
   "SERIE",
-  "LOTE",
-  "LOT",
-  "REF",
-  "ID",
+  "N/S",
+  "SERIAL NR",
+  "SERIAL NBR",
+  "N.º DE SERIE",
+  "N° DE SERIE",
 ];
 
 /**
@@ -79,7 +80,7 @@ function buildPrefixRegex(): RegExp {
   // Ordenamos por longitud descendente para que "SERIAL NUMBER" se aplique antes que "SERIAL".
   escaped.sort((a, b) => b.length - a.length);
   // Prefijo + separadores opcionales.
-  return new RegExp(`^(?:${escaped.join("|")})\\s*[:\\-#\\.\\s]*`, "i");
+  return new RegExp(`^(?:${escaped.join("|")})(?=\\s|[:#.=°º-]|$)[\\s:#.=°º-]*`, "i");
 }
 
 /**
