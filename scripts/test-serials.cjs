@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ts = require('typescript');
+const Module = require('node:module');
+const filename = require('node:path').resolve('src/utils/serialLabel.ts');
+const compiled = ts.transpileModule(fs.readFileSync(filename,'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
+const mod = new Module(filename,module);
+mod._compile(compiled,filename);
+const {matchSerialLabel,pickSerialBarcodes} = mod.exports;
+const labels = ['S/N','SN','S.N.','S-N','S / N','S/N°','S/Nº','Serial Number','Serial No.','Serial #','Serial Nbr','SER NO','Número de serie','N.º de serie','N/S','NRO SERIAL','Serial NR','S N'];
+for(const label of labels) assert.equal(matchSerialLabel(label+': ABC123456')?.token,'ABC123456',label);
+for(const label of ['SNACK123','MODEL ABC123456','IMEI 123456789','P/N ABC123456']) assert.equal(matchSerialLabel(label),null,label);
+assert.equal(matchSerialLabel('S/N: AB-12345')?.token,'AB-12345');
+const box={x0:0,y0:0,x1:100,y1:30};
+const codes=[{id:'a',text:'ABC123456',format:'Code128',box},{id:'b',text:'ABC123457',format:'Code128',box}];
+assert.deepEqual(pickSerialBarcodes(codes,[{text:'S/N: ABC123456',box}]).map(p=>p.barcode.id),['a']);
+console.log('Passed '+(labels.length+6)+' serial recognition checks');
