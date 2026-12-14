@@ -547,7 +547,7 @@ export default function BarcodeScanner({
                 ? "Apunta a la etiqueta: solo se registra el código rotulado S/N / Serial / N° de serie."
                 : "Modo sin filtro: se registra cualquier código detectado.")}
             {engineStatus.kind === "ocr-unavailable" &&
-              `OCR no disponible (${engineStatus.message}). Se registran todos los códigos (modo sin filtro).`}
+              `OCR no disponible (${engineStatus.message}). Desactiva el filtro S/N si deseas registrar códigos sin verificar.`}
           </p>
           <p className="text-warehouse-text">
             Si no se registra solo, <strong>toca el recuadro</strong> del serial.
@@ -577,7 +577,7 @@ export default function BarcodeScanner({
           checked={scannerConfig.serialOnly !== false}
           onChange={(e) => onScannerConfigChange({ serialOnly: e.target.checked })}
         />
-        Solo códigos con rótulo S/N / Serial (usa OCR)
+        Solo seriales con rótulo S/N / Serial (incluye texto OCR)
       </label>
       {error && (
         <p className="mt-2 text-sm text-warehouse-err" role="alert">
