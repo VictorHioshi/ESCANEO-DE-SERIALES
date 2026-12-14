@@ -130,6 +130,7 @@ export class SerialScanEngine {
   private stats: EngineStats = { decodeMs: null, ocrMs: null, error: null };
   /** Duración típica (promedio móvil) de capturar + detectar un cuadro, en ms. */
   private cycleMs = 0;
+  private lastStatsAt = 0;
   private ocrFails = 0;
   private ocrPhase = "";
 
@@ -168,7 +169,7 @@ export class SerialScanEngine {
               ? e
               : "archivos del OCR no disponibles";
         this.ocrFailed = detail;
-        this.cb.onStatus({ kind: "ocr-unavailable", message: detail });
+        if (this.running) this.cb.onStatus({ kind: "ocr-unavailable", message: detail });
       })
       .finally(off);
 
@@ -225,8 +226,11 @@ export class SerialScanEngine {
       this.cycleMs = this.cycleMs
         ? 0.5 * this.cycleMs + 0.5 * (detectDone - tStart + LOOP_DELAY_MS)
         : detectDone - tStart + LOOP_DELAY_MS;
-      this.cb.onStats?.({ ...this.stats });
       if (!this.running || this.paused) return this.schedule(LOOP_DELAY_MS);
+      if (detectDone - this.lastStatsAt >= 500) {
+        this.lastStatsAt = detectDone;
+        this.cb.onStats?.({ ...this.stats });
+      }
 
       const now = Date.now();
       this.updateSightings(codes, now);
@@ -235,9 +239,11 @@ export class SerialScanEngine {
       if (filterOn) {
         await this.evaluateWithLabels(codes, frame.w, frame.h, now);
       } else {
+        this.textCandidate = null;
         this.emitUnfiltered(codes);
       }
 
+      if (!this.running || this.paused) return this.schedule(LOOP_DELAY_MS);
       this.publishOverlay(codes, frame.w, frame.h, filterOn);
       this.publishStatus(codes, filterOn);
       if (this.stats.error) {
@@ -246,6 +252,7 @@ export class SerialScanEngine {
       }
     } catch (e) {
       // Un cuadro fallido no debe detener el escaneo, pero sí se muestra el motivo.
+      if (!this.running || this.paused) return this.schedule(LOOP_DELAY_MS);
       console.warn("[scan] ciclo fallido:", e);
       this.stats.error = e instanceof Error ? e.message : String(e);
       this.cb.onStats?.({ ...this.stats });
@@ -326,7 +333,7 @@ export class SerialScanEngine {
       }
       return;
     }
-    if (!this.running || this.paused) return;
+    if (!this.running || this.paused || !this.opts.serialOnly()) return;
     this.ocrFails = 0;
     this.stats.ocrMs = Math.round(performance.now() - t1);
     this.cb.onStats?.({ ...this.stats });
@@ -427,7 +434,7 @@ export class SerialScanEngine {
   }
 
   private publishStatus(codes: DetectedBarcode[], filterOn: boolean) {
-    if (this.ocrFailed) {
+    if (filterOn && this.ocrFailed) {
       this.cb.onStatus({ kind: "ocr-unavailable", message: this.ocrFailed });
     } else if (filterOn && !this.ocrReady) {
       this.cb.onStatus({ kind: "loading-ocr", detail: this.ocrPhase || undefined });
