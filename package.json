@@ -13,7 +13,8 @@
     "cap:add:android": "npm run build && npx cap add android",
     "cap:open:android": "npx cap open android",
     "prebuild": "node scripts/copy-vision-assets.mjs",
-    "predev": "node scripts/copy-vision-assets.mjs"
+    "predev": "node scripts/copy-vision-assets.mjs",
+    "test": "node scripts/test-serials.cjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.1.2",
