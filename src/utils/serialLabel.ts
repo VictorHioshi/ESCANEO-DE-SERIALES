@@ -328,3 +328,14 @@ export function ocrRegionFor(
   const ry1 = Math.min(frameH, Math.ceil(y1 + padBottom));
   return { x: rx0, y: ry0, w: Math.max(1, rx1 - rx0), h: Math.max(1, ry1 - ry0) };
 }
+
+/** Explicit GS1 element string; never infer a serial from an ordinary EAN. */
+export function structuredSerial(text: string): string | null {
+  if (!/^\(01\)\d{14}/.test(text)) return null;
+  const m = text.match(/\(21\)([^()\x1d]{1,20})(?=\(\d{2,4}\)|\x1d|$)/);
+  if (!m) return null;
+  const value = m[1].trim();
+  // Reject ambiguous flattened numeric payloads rather than invent a boundary.
+  if (/^\d{18,20}$/.test(value)) return null;
+  return value || null;
+}
