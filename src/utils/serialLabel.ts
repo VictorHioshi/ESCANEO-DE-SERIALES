@@ -57,7 +57,12 @@ export function prepText(s: string): string {
  * `strict` = exige que NO siga una letra/dígito pegado (evita "SN" dentro de "SNACK").
  */
 const KEYWORDS: { re: string; strict: boolean; needsToken: boolean }[] = [
-  { re: String.raw`S\s*[\/\\|]\s*N(?:O\.?)?`, strict: false, needsToken: false }, // S/N, S / N, S\N, S/NO
+  { re: String.raw`S\s*[-–—.\/\\|]\s*N(?:[.°º]|O\.?)?`, strict: true, needsToken: false },
+  { re: String.raw`(?:N(?:[.]\s*)?[°ºO]|NUMERO|NUM\.?|NRO\.?)\s*(?:DE\s*)?(?:SERIE|SERIAL)`, strict: true, needsToken: false },
+  { re: String.raw`(?:SERIAL|SER\.?)\s*(?:N[°º]|NBR\.?|NUMERO|NR\.?)`, strict: true, needsToken: false },
+  { re: String.raw`(?:SN|S\s+N|N\s*\/\s*S)`, strict: true, needsToken: false },
+
+  { re: String.raw`S\s*[\/\\|]\s*N(?:O\.?)?`, strict: true, needsToken: false }, // S/N, S / N, S\N, S/NO
   { re: String.raw`S\.\s*N\.?`, strict: true, needsToken: false }, // S.N.
   { re: String.raw`SERIAL\s*NUMBER`, strict: true, needsToken: false },
   { re: String.raw`SERIAL\s*(?:NO\.?|NUM\.?|NR\.?|#)`, strict: true, needsToken: false },
@@ -89,7 +94,7 @@ const KEYWORD_RE_LIST = KEYWORDS.map((k) => ({
   needsToken: k.needsToken,
   // Rótulo + separadores opcionales + valor opcional.
   re: new RegExp(
-    String.raw`(?<![A-Z0-9])(${k.re})${k.strict ? String.raw`(?![A-Z0-9])` : ""}[\s:.#\-]*([A-Z0-9][A-Z0-9\-_/.]{3,})?`
+    String.raw`(?<![A-Z0-9])(${k.re})${k.strict ? String.raw`(?![A-Z0-9])` : ""}[\s:.#°º=\-]*([A-Z0-9][A-Z0-9\-_/.]{3,})?`
   ),
 }));
 
@@ -210,6 +215,7 @@ export function pickSerialBarcodes(
   const claimedByOther = new Set<string>();
   for (const line of lines) {
     if (matchSerialLabel(line.text)) continue;
+    if (!/\b(?:MODEL(?:O)?|P\s*\/\s*N|PART(?: NUMBER)?|PRODUCT(?: CODE)?|UPC|EAN|IMEI|LOT(?:E)?|SKU|REF|GTIN|MAC)\b/i.test(line.text)) continue;
     const parts = line.text.split(/[\s:;,]+/).filter((t) => t.length >= 4);
     for (const b of barcodes) {
       if (parts.some((t) => tokensMatch(t, b.text))) claimedByOther.add(b.id);
@@ -222,7 +228,9 @@ export function pickSerialBarcodes(
 
     // 1) Por TEXTO: el valor impreso junto al rótulo coincide con un código.
     if (match.token) {
-      const byToken = barcodes.filter((b) => tokensMatch(match.token as string, b.text));
+      const exact = barcodes.filter((b) => normalizeSerial(match.token as string) === normalizeSerial(b.text));
+      const byToken = exact.length ? exact : barcodes.filter((b) => !claimedByOther.has(b.id) && tokensMatch(match.token as string, b.text));
+      if (byToken.length > 1) continue;
       if (byToken.length) {
         for (const b of byToken) {
           if (!picks.has(b.id)) {
