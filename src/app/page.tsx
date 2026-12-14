@@ -126,11 +126,11 @@ export default function HomePage() {
       {/* Cabecera */}
       <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Package className="h-7 w-7 text-warehouse-accent" />
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/30 bg-sky-400/10"><ScanLine className="h-7 w-7 text-warehouse-accent" /></div>
           <div>
-            <h1 className="text-xl font-bold text-warehouse-text sm:text-2xl">Serial Data</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-warehouse-text sm:text-3xl">Serial Data</h1>
             <p className="text-xs text-warehouse-muted">
-              Escaneo en ráfaga + conciliación contra Excel para almacén
+              Inventario inteligente · Escaneo y conciliación
             </p>
           </div>
         </div>
@@ -151,6 +151,16 @@ export default function HomePage() {
         </button>
       </header>
 
+      <div className="mb-4 grid grid-cols-2 gap-3">
+        <div className="rounded-2xl border border-sky-400/20 bg-warehouse-panel p-4">
+          <p className="text-xs font-medium uppercase tracking-wider text-warehouse-muted">Seriales esperados</p>
+          <p className="mt-1 text-3xl font-bold tabular-nums text-warehouse-accent">{state.expected.length}</p>
+        </div>
+        <div className="rounded-2xl border border-emerald-400/20 bg-warehouse-panel p-4">
+          <p className="text-xs font-medium uppercase tracking-wider text-warehouse-muted">Lecturas registradas</p>
+          <p className="mt-1 text-3xl font-bold tabular-nums text-warehouse-ok">{state.scans.length}</p>
+        </div>
+      </div>
       {/* Layout: columna izquierda = importador + escáner + norm; derecha = dashboard */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* --- Columna izquierda --- */}
@@ -176,7 +186,7 @@ export default function HomePage() {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={importing}
-              className="flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-warehouse-accent/60 bg-warehouse-panel2 py-4 text-sm text-warehouse-accent"
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-warehouse-accent/60 bg-warehouse-panel2 py-5 text-sm text-warehouse-accent"
             >
               <Upload className="h-5 w-5" />
               {importing ? "Importando…" : "Subir .xlsx / .xls / .csv"}
