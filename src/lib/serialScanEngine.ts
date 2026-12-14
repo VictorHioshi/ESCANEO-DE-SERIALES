@@ -12,7 +12,7 @@
 import { detectBarcodes, getOcrPhase, loadOcr, ocrRegion, onOcrProgress } from "@/lib/vision";
 import {
   ocrRegionFor,
-  matchSerialLabel,
+  matchSerialLines,
   pickSerialBarcodes,
   type DetectedBarcode,
   type PickReason,
@@ -382,7 +382,7 @@ export class SerialScanEngine {
       this.cb.onStats?.({ ...this.stats });
       const candidates = new Map<string, string>();
       for (const line of lines) {
-        const match = matchSerialLabel(line.text);
+        const match = matchSerialLines(line, lines);
         if (match?.token && /[0-9]/.test(match.token) && match.token.length >= 5) {
           candidates.set(match.token, match.keyword);
         }
