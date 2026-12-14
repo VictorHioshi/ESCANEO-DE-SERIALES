@@ -52,3 +52,12 @@ textarea {
   background-color: #263041;
   border-radius: 3px;
 }
+
+/* Industrial UI: no animated backgrounds or camera filters. */
+body { background: radial-gradient(ellipse at 50% 0%, #152c40 0%, #0b0f14 52%); }
+main > header { padding: 18px; border: 1px solid #30465b; border-radius: 20px; background: linear-gradient(125deg,#14283b,#111923); }
+main section.rounded-xl { border-radius: 18px; box-shadow: 0 6px 20px #0002; }
+button { min-height: 44px; transition: background-color 120ms, border-color 120ms; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #38bdf8; outline-offset: 3px; }
+button:disabled { opacity: .55; }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
