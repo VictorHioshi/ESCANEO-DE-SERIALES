@@ -17,7 +17,9 @@ export type BarcodeFormatId =
   | "QR_CODE"
   | "DATA_MATRIX"
   | "PDF_417"
-  | "AZTEC";
+  | "AZTEC"
+  | "OCR_TEXT"
+  | "MANUAL";
 
 /** Estado de conciliación de un serial escaneado frente al lote esperado. */
 export type ReconciliationStatus =

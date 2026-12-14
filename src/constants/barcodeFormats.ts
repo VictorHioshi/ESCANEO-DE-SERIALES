@@ -13,6 +13,8 @@ export const BARCODE_ABBREVIATIONS: Record<BarcodeFormatId, string> = {
   QR_CODE: "QR",
   PDF_417: "PDF417",
   AZTEC: "AZT",
+  OCR_TEXT: "OCR",
+  MANUAL: "MANUAL",
   EAN_13: "EAN13",
   EAN_8: "EAN8",
   UPC_A: "UPCA",
@@ -77,6 +79,9 @@ const FORMAT_ALIASES: Record<string, BarcodeFormatId> = {
   PDF417: "PDF_417",
   AZTEC: "AZTEC",
   AZTEC_CODE: "AZTEC",
+  OCR_TEXT: "OCR_TEXT",
+  OCRTEXT: "OCR_TEXT",
+  MANUAL: "MANUAL",
 };
 
 /**

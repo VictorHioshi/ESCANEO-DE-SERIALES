@@ -7,7 +7,7 @@
  */
 import type { Box, DetectedBarcode, OcrLine, Region } from "@/utils/serialLabel";
 
-const VISION_BASE = "/vision";
+const VISION_BASE = typeof window !== "undefined" ? new URL("/vision", window.location.origin).href : "/vision";
 
 type ZXingReader = typeof import("zxing-wasm/reader");
 
@@ -40,8 +40,8 @@ export async function detectBarcodes(image: ImageData): Promise<DetectedBarcode[
     // Sin filtro de formatos: lo que decide qué es un serial es el rótulo S/N (OCR),
     // no el tipo de código.
     tryHarder: true,
-    tryRotate: false,
-    tryInvert: false,
+    tryRotate: true,
+    tryInvert: true,
     tryDownscale: true,
     maxNumberOfSymbols: 8,
   });
@@ -100,6 +100,8 @@ export function loadOcr(): Promise<TesseractWorker> {
         corePath: `${VISION_BASE}/tesseract`,
         langPath: `${VISION_BASE}/tesseract/lang`,
         gzip: true,
+        cacheMethod: "none",
+        errorHandler: (error: unknown) => { console.error("[OCR worker]", error); },
         workerBlobURL: false,
         logger: (m: { status?: string; progress?: number }) => {
           if (!m.status || m.status === "recognizing text") return;
@@ -142,6 +144,7 @@ export async function ocrRegion(
   const ctx = crop.getContext("2d");
   if (!ctx) return [];
   ctx.imageSmoothingQuality = "high";
+  ctx.filter = "grayscale(1) contrast(1.25)";
   ctx.drawImage(source, region.x, region.y, region.w, region.h, 0, 0, crop.width, crop.height);
 
   const { data } = await worker.recognize(crop, {}, { blocks: true });

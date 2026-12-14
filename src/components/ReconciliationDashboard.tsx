@@ -236,14 +236,14 @@ export default function ReconciliationDashboard({
       </div>
 
       {/* Barra de progreso */}
-      <div className="mt-3">
-        <div className="mb-1 flex items-center justify-between text-xs text-warehouse-muted">
+      <div className="mt-4 rounded-2xl border border-warehouse-border bg-warehouse-bg p-4">
+        <div className="mb-2 flex items-center justify-between text-xs text-warehouse-muted">
           <span>
             Progreso: {summary.verified}/{summary.totalExpected}
           </span>
-          <span>{summary.progressPct}%</span>
+          <span className="text-xl font-bold tabular-nums text-warehouse-ok">{summary.progressPct}%</span>
         </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-warehouse-bg">
+        <div className="h-3 w-full overflow-hidden rounded-full bg-warehouse-bg">
           <div
             className="h-full bg-warehouse-ok transition-all"
             style={{ width: `${summary.progressPct}%` }}
@@ -258,6 +258,7 @@ export default function ReconciliationDashboard({
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
+            aria-pressed={tab === t.id}
             className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs ${
               tab === t.id
                 ? "border-warehouse-accent bg-warehouse-accent/15"
@@ -271,20 +272,21 @@ export default function ReconciliationDashboard({
             </span>
           </button>
         ))}
-        <div className="relative ml-auto">
+        <div className="relative w-full">
           <Search className="absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-warehouse-muted" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar serial…"
-            className="w-44 rounded-md border border-warehouse-border bg-warehouse-bg py-1 pl-7 pr-2 text-sm text-warehouse-text"
+            aria-label="Buscar serial en historial"
+            className="min-h-12 w-full rounded-xl border border-warehouse-border bg-warehouse-bg py-2 pl-8 pr-3 text-sm text-warehouse-text"
           />
         </div>
       </div>
 
       {/* Tabla */}
-      <div className="mt-3 max-h-[420px] overflow-auto rounded-md border border-warehouse-border">
+      <div className="mt-3 max-h-[420px] overflow-auto rounded-xl border border-warehouse-border">
         {tab === "FALTANTE" ? (
           <MissingTable entries={missingEntries} query={query} />
         ) : (
@@ -324,10 +326,10 @@ function StatCard({
         ? "text-warehouse-warn border-warehouse-warn/40"
         : "text-warehouse-err border-warehouse-err/40";
   return (
-    <div className={`rounded-lg border bg-warehouse-panel2 p-3 ${colorClass}`}>
+    <div className={`rounded-xl border bg-warehouse-panel2 p-4 ${colorClass}`}>
       <div className="text-xs text-warehouse-muted">{label}</div>
       <div className="mt-1 flex items-baseline gap-1">
-        <span className="text-2xl font-bold">{value}</span>
+        <span className="text-3xl font-bold tabular-nums">{value}</span>
         <span className="text-xs text-warehouse-muted">/ {total}</span>
       </div>
     </div>
@@ -342,7 +344,7 @@ function ScanTable({ rows, emptyMsg }: { rows: NormalizedScan[]; emptyMsg: strin
   }
   return (
     <table className="w-full text-left text-xs">
-      <thead className="bg-warehouse-bg text-warehouse-muted">
+      <thead className="sticky top-0 z-10 bg-warehouse-bg text-warehouse-muted">
         <tr>
           <th className="px-2 py-1.5 font-medium">#</th>
           <th className="px-2 py-1.5 font-medium">Serial Normalizado</th>
@@ -356,11 +358,11 @@ function ScanTable({ rows, emptyMsg }: { rows: NormalizedScan[]; emptyMsg: strin
         {rows.map((s, idx) => (
           <tr
             key={`${s.scannedAt}-${idx}`}
-            className="border-t border-warehouse-border/60"
+            className="border-t border-warehouse-border/60 even:bg-warehouse-panel2/40"
           >
             <td className="px-2 py-1 text-warehouse-muted">{idx + 1}</td>
-            <td className="px-2 py-1 font-mono text-warehouse-text">{s.normalizedCode}</td>
-            <td className="px-2 py-1 font-mono text-warehouse-muted">{s.rawCode}</td>
+            <td className="px-3 py-3 font-mono text-warehouse-text">{s.normalizedCode}</td>
+            <td className="px-3 py-3 font-mono text-warehouse-muted">{s.rawCode}</td>
             <td className="px-2 py-1 text-warehouse-accent">{s.formatAbbr}</td>
             <td className="px-2 py-1">
               <StatusBadge status={s.status} />
@@ -388,13 +390,13 @@ function MissingTable({
   if (filtered.length === 0) {
     return (
       <div className="p-6 text-center text-sm text-warehouse-muted">
-        No hay faltantes. Todos los seriales esperados han sido verificados.
+        {q ? "No hay faltantes que coincidan con la búsqueda." : entries.length === 0 ? "No hay seriales pendientes en la lista actual." : "No hay resultados."}
       </div>
     );
   }
   return (
     <table className="w-full text-left text-xs">
-      <thead className="bg-warehouse-bg text-warehouse-muted">
+      <thead className="sticky top-0 z-10 bg-warehouse-bg text-warehouse-muted">
         <tr>
           <th className="px-2 py-1.5 font-medium">Fila Excel</th>
           <th className="px-2 py-1.5 font-medium">Serial Esperado</th>
@@ -404,10 +406,10 @@ function MissingTable({
       </thead>
       <tbody>
         {filtered.map((e, idx) => (
-          <tr key={`${e.rowIndex}-${idx}`} className="border-t border-warehouse-border/60">
+          <tr key={`${e.rowIndex}-${idx}`} className="border-t border-warehouse-border/60 even:bg-warehouse-panel2/40">
             <td className="px-2 py-1 text-warehouse-muted">{e.rowIndex}</td>
-            <td className="px-2 py-1 font-mono text-warehouse-text">{e.normalized}</td>
-            <td className="px-2 py-1 font-mono text-warehouse-muted">{e.raw}</td>
+            <td className="px-3 py-3 font-mono text-warehouse-text">{e.normalized}</td>
+            <td className="px-3 py-3 font-mono text-warehouse-muted">{e.raw}</td>
             <td className="px-2 py-1 text-warehouse-muted">{e.column}</td>
           </tr>
         ))}
@@ -420,11 +422,11 @@ function StatusBadge({ status }: { status: ReconciliationStatus }) {
   const map: Record<ReconciliationStatus, { cls: string; label: string }> = {
     VERIFICADO: { cls: "bg-warehouse-ok/15 text-warehouse-ok", label: "VERIFICADO" },
     SOBRANTE: { cls: "bg-warehouse-err/15 text-warehouse-err", label: "SOBRANTE" },
-    DUPLICADO: { cls: "bg-warehouse-err/15 text-warehouse-err", label: "DUPLICADO" },
+    DUPLICADO: { cls: "bg-warehouse-warn/15 text-warehouse-warn", label: "DUPLICADO" },
   };
   const m = map[status];
   return (
-    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${m.cls}`}>{m.label}</span>
+    <span className={`whitespace-nowrap rounded-full px-2 py-1 text-[10px] font-semibold ${m.cls}`}>{m.label}</span>
   );
 }
 

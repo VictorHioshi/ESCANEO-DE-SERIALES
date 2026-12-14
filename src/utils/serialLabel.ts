@@ -57,7 +57,12 @@ export function prepText(s: string): string {
  * `strict` = exige que NO siga una letra/dígito pegado (evita "SN" dentro de "SNACK").
  */
 const KEYWORDS: { re: string; strict: boolean; needsToken: boolean }[] = [
-  { re: String.raw`S\s*[\/\\|]\s*N(?:O\.?)?`, strict: false, needsToken: false }, // S/N, S / N, S\N, S/NO
+  { re: String.raw`S\s*[-–—.\/\\|]\s*N(?:[.°º]|O\.?)?`, strict: true, needsToken: false },
+  { re: String.raw`(?:N(?:[.]\s*)?[°ºO]|NUMERO|NUM\.?|NRO\.?)\s*(?:DE\s*)?(?:SERIE|SERIAL)`, strict: true, needsToken: false },
+  { re: String.raw`(?:SERIAL|SER\.?)\s*(?:N[°º]|NBR\.?|NUMERO|NR\.?)`, strict: true, needsToken: false },
+  { re: String.raw`(?:SN|S\s+N|N\s*\/\s*S)`, strict: true, needsToken: false },
+
+  { re: String.raw`S\s*[\/\\|]\s*N(?:O\.?)?`, strict: true, needsToken: false }, // S/N, S / N, S\N, S/NO
   { re: String.raw`S\.\s*N\.?`, strict: true, needsToken: false }, // S.N.
   { re: String.raw`SERIAL\s*NUMBER`, strict: true, needsToken: false },
   { re: String.raw`SERIAL\s*(?:NO\.?|NUM\.?|NR\.?|#)`, strict: true, needsToken: false },
@@ -89,7 +94,7 @@ const KEYWORD_RE_LIST = KEYWORDS.map((k) => ({
   needsToken: k.needsToken,
   // Rótulo + separadores opcionales + valor opcional.
   re: new RegExp(
-    String.raw`(?<![A-Z0-9])(${k.re})${k.strict ? String.raw`(?![A-Z0-9])` : ""}[\s:.#\-]*([A-Z0-9][A-Z0-9\-_/.]{3,})?`
+    String.raw`(?<![A-Z0-9])(${k.re})${k.strict ? String.raw`(?![A-Z0-9])` : ""}[\s:.#°º=*\-]*([A-Z0-9][A-Z0-9\-_/.]{3,})?`
   ),
 }));
 
@@ -99,6 +104,8 @@ const KEYWORD_RE_LIST = KEYWORDS.map((k) => ({
  */
 export function matchSerialLabel(lineText: string): LabelMatch | null {
   const text = prepText(lineText).replace(/\s+/g, " ").trim();
+  const gs1 = text.match(/\b(?:SN|S\s*\/\s*N)\s*[:\]]?\s*\(21\)\s*([A-Z0-9_./-]{4,20})/);
+  if (gs1) return { keyword: "SN(21)", token: gs1[1] };
   if (!text) return null;
 
   for (const { re, needsToken } of KEYWORD_RE_LIST) {
@@ -198,6 +205,26 @@ export interface SerialPick {
  * Dado lo que se ve en el cuadro (códigos + líneas de texto OCR), devuelve SOLO los
  * códigos que están rotulados como número de serie.
  */
+/** Resolve a standalone value immediately below an explicit serial label. */
+export function matchSerialLines(line: OcrLine, lines: OcrLine[]): LabelMatch | null {
+  const match = matchSerialLabel(line.text);
+  if (!match || match.token) return match;
+  const h = boxHeight(line.box);
+  const candidates = lines.filter((other) => {
+    if (other === line) return false;
+    const gap = other.box.y0 - line.box.y1;
+    const aligned = Math.abs(other.box.x0 - line.box.x0) <= 2 * h;
+    const right = other.box.x0 >= line.box.x1 && other.box.x0 - line.box.x1 <= 12 * h &&
+      Math.abs(other.box.y0 - line.box.y0) <= 2 * h &&
+      (other.box.y0 <= line.box.y1 || /^\*.*\*$/.test(other.text.trim()));
+    return ((gap >= -0.15 * h && gap <= 1.5 * h && aligned) || right) &&
+      /^\*?[A-Z0-9][A-Z0-9_./-]{4,63}\*?$/i.test(other.text.trim()) &&
+      /[0-9]/.test(other.text);
+  });
+  if (candidates.length !== 1) return match;
+  return { ...match, token: candidates[0].text.trim().replace(/^\*|\*$/g, "") };
+}
+
 export function pickSerialBarcodes(
   barcodes: DetectedBarcode[],
   lines: OcrLine[]
@@ -210,6 +237,7 @@ export function pickSerialBarcodes(
   const claimedByOther = new Set<string>();
   for (const line of lines) {
     if (matchSerialLabel(line.text)) continue;
+    if (!/\b(?:MODEL(?:O)?|P\s*\/\s*N|PART(?: NUMBER)?|PRODUCT(?: CODE)?|UPC|EAN|IMEI|LOT(?:E)?|SKU|REF|GTIN|MAC)\b/i.test(line.text)) continue;
     const parts = line.text.split(/[\s:;,]+/).filter((t) => t.length >= 4);
     for (const b of barcodes) {
       if (parts.some((t) => tokensMatch(t, b.text))) claimedByOther.add(b.id);
@@ -217,12 +245,14 @@ export function pickSerialBarcodes(
   }
 
   for (const line of lines) {
-    const match = matchSerialLabel(line.text);
+    const match = matchSerialLines(line, lines);
     if (!match) continue;
 
     // 1) Por TEXTO: el valor impreso junto al rótulo coincide con un código.
     if (match.token) {
-      const byToken = barcodes.filter((b) => tokensMatch(match.token as string, b.text));
+      const exact = barcodes.filter((b) => normalizeSerial(match.token as string) === normalizeSerial(b.text));
+      const byToken = exact.length ? exact : barcodes.filter((b) => !claimedByOther.has(b.id) && tokensMatch(match.token as string, b.text));
+      if (byToken.length > 1) continue;
       if (byToken.length) {
         for (const b of byToken) {
           if (!picks.has(b.id)) {
@@ -246,7 +276,7 @@ export function pickSerialBarcodes(
     if (!ranked.length) continue;
     const [first, second] = ranked;
     // Ambiguo: el rótulo queda casi a medio camino entre dos códigos. No adivinamos.
-    if (second && first.d > 0.25 * first.h && second.d < 1.6 * first.d) continue;
+    if (second && second.d - first.d <= Math.max(5, 0.2 * first.h)) continue;
     if (!picks.has(first.b.id)) {
       picks.set(first.b.id, { barcode: first.b, reason: "position", label: match.keyword });
     }
@@ -297,4 +327,15 @@ export function ocrRegionFor(
   const rx1 = Math.min(frameW, Math.ceil(x1 + padX));
   const ry1 = Math.min(frameH, Math.ceil(y1 + padBottom));
   return { x: rx0, y: ry0, w: Math.max(1, rx1 - rx0), h: Math.max(1, ry1 - ry0) };
+}
+
+/** Explicit GS1 element string; never infer a serial from an ordinary EAN. */
+export function structuredSerial(text: string): string | null {
+  if (!/^\(01\)\d{14}/.test(text)) return null;
+  const m = text.match(/\(21\)([^()\x1d]{1,20})(?=\(\d{2,4}\)|\x1d|$)/);
+  if (!m) return null;
+  const value = m[1].trim();
+  // Reject ambiguous flattened numeric payloads rather than invent a boundary.
+  if (/^\d{18,20}$/.test(value)) return null;
+  return value || null;
 }

@@ -393,7 +393,7 @@ export default function BarcodeScanner({
   const submitManual = useCallback(() => {
     const v = manualValue.trim();
     if (!v) return;
-    handleDetected(v, { format: "QR_CODE" }); // asumimos QR para el ingreso manual.
+    handleDetected(v, { format: "MANUAL" });
     setManualValue("");
     setShowManual(false);
   }, [handleDetected, manualValue]);
@@ -422,10 +422,10 @@ export default function BarcodeScanner({
       className={`rounded-xl border border-warehouse-border bg-warehouse-panel p-4 ${flashClass}`}
       aria-label="Panel de escaneo en ráfaga"
     >
-      <header className="mb-3 flex items-center justify-between">
+      <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-warehouse-text">
           <Camera className="h-5 w-5 text-warehouse-accent" />
-          <h2 className="text-lg font-semibold">Escáner en ráfaga</h2>
+          <h2 className="text-lg font-semibold">Escáner inteligente</h2>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -439,7 +439,7 @@ export default function BarcodeScanner({
             aria-pressed={scannerConfig.torchOn}
             title="Encender/apagar linterna"
           >
-            <FlashlightIcon className="inline h-4 w-4" /> Torch
+            <FlashlightIcon className="inline h-4 w-4" /> Linterna
           </button>
           <button
             type="button"
@@ -513,15 +513,21 @@ export default function BarcodeScanner({
           </svg>
         )}
 
+        {isRunning && (
+          <div className="pointer-events-none absolute left-3 top-3 z-10 rounded-full border border-white/20 bg-black/80 px-3 py-1.5 text-xs font-semibold text-white">
+            <span className={isPaused ? "mr-2 text-amber-400" : "mr-2 text-emerald-400"}>●</span>
+            {isPaused ? "En pausa" : "Cámara activa"}
+          </div>
+        )}
         {/* Cartel de cámara apagada */}
         {!isRunning && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black text-warehouse-muted">
-            <CameraOff className="h-8 w-8" />
-            <p className="text-sm">Cámara apagada</p>
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#101f30] to-[#080f19] text-warehouse-muted">
+            <div className="mb-2 rounded-2xl border border-sky-400/20 bg-sky-400/10 p-4"><CameraOff className="h-8 w-8 text-warehouse-accent" /></div>
+            <p className="text-base font-semibold text-warehouse-text">Listo para escanear</p><p className="px-4 text-center text-xs">Apunta a una etiqueta de número de serie</p>
             <button
               type="button"
               onClick={startScanner}
-              className="mt-2 rounded-md bg-warehouse-accent px-3 py-1.5 text-sm font-semibold text-black"
+              className="mt-2 rounded-xl bg-warehouse-accent px-6 py-2 text-sm font-semibold text-black"
             >
               Iniciar cámara
             </button>
@@ -547,7 +553,7 @@ export default function BarcodeScanner({
                 ? "Apunta a la etiqueta: solo se registra el código rotulado S/N / Serial / N° de serie."
                 : "Modo sin filtro: se registra cualquier código detectado.")}
             {engineStatus.kind === "ocr-unavailable" &&
-              `OCR no disponible (${engineStatus.message}). Se registran todos los códigos (modo sin filtro).`}
+              `OCR no disponible (${engineStatus.message}). Desactiva el filtro S/N si deseas registrar códigos sin verificar.`}
           </p>
           <p className="text-warehouse-text">
             Si no se registra solo, <strong>toca el recuadro</strong> del serial.
@@ -571,13 +577,13 @@ export default function BarcodeScanner({
         </div>
       )}
 
-      <label className="mt-2 flex items-center gap-2 text-xs text-warehouse-muted">
+      <label className="mt-3 flex min-h-12 items-center gap-3 rounded-xl border border-warehouse-border bg-warehouse-panel2 p-3 text-sm text-warehouse-text">
         <input
           type="checkbox"
           checked={scannerConfig.serialOnly !== false}
           onChange={(e) => onScannerConfigChange({ serialOnly: e.target.checked })}
         />
-        Solo códigos con rótulo S/N / Serial (usa OCR)
+        Solo seriales con rótulo S/N / Serial (incluye texto OCR)
       </label>
       {error && (
         <p className="mt-2 text-sm text-warehouse-err" role="alert">
@@ -587,7 +593,7 @@ export default function BarcodeScanner({
 
       {/* Banner en vivo */}
       <div
-        className="mt-3 rounded-lg border border-warehouse-border bg-warehouse-panel2 p-3"
+        className={`mt-4 rounded-2xl border bg-warehouse-panel2 p-4 ${banner?.status === "VERIFICADO" ? "border-emerald-400/40" : banner?.status === "DUPLICADO" ? "border-red-400/40" : "border-warehouse-border"}`}
         aria-live="polite"
       >
         {banner ? (
@@ -598,8 +604,8 @@ export default function BarcodeScanner({
                 {banner.formatAbbr}
               </span>
             </div>
-            <div className="font-mono text-lg text-warehouse-text">{banner.normalized}</div>
-            <div className="flex items-center justify-between">
+            <div className="break-all font-mono text-xl font-semibold text-warehouse-text">{banner.normalized}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="truncate text-xs text-warehouse-muted">Crudo: {banner.rawCode}</span>
               <span className={`text-sm font-semibold ${bannerStatusColor}`}>{banner.status}</span>
             </div>
