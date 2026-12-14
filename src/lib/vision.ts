@@ -7,7 +7,7 @@
  */
 import type { Box, DetectedBarcode, OcrLine, Region } from "@/utils/serialLabel";
 
-const VISION_BASE = "/vision";
+const VISION_BASE = typeof window !== "undefined" ? new URL("/vision", window.location.origin).href : "/vision";
 
 type ZXingReader = typeof import("zxing-wasm/reader");
 
@@ -100,6 +100,8 @@ export function loadOcr(): Promise<TesseractWorker> {
         corePath: `${VISION_BASE}/tesseract`,
         langPath: `${VISION_BASE}/tesseract/lang`,
         gzip: true,
+        cacheMethod: "none",
+        errorHandler: (error: unknown) => { console.error("[OCR worker]", error); },
         workerBlobURL: false,
         logger: (m: { status?: string; progress?: number }) => {
           if (!m.status || m.status === "recognizing text") return;
