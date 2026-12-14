@@ -6,7 +6,6 @@ import {
   FileSpreadsheet,
   Settings2,
   RotateCcw,
-  Package,
   ScanLine,
   ListChecks,
 } from "lucide-react";
