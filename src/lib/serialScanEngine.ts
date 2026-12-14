@@ -12,6 +12,7 @@
 import { detectBarcodes, getOcrPhase, loadOcr, ocrRegion, onOcrProgress } from "@/lib/vision";
 import {
   ocrRegionFor,
+  structuredSerial,
   matchSerialLines,
   pickSerialBarcodes,
   type DetectedBarcode,
@@ -301,6 +302,15 @@ export class SerialScanEngine {
     h: number,
     now: number
   ) {
+    for (const c of codes) {
+      const value = structuredSerial(c.text);
+      const rec = this.seen.get(c.text);
+      if (!value || !rec || rec.emitted) continue;
+      rec.verdict = "serial";
+      rec.emitted = true;
+      rec.verdictAt = now;
+      this.cb.onSerial({ text: value, format: c.format, reason: "token", label: "GS1 (21)" });
+    }
     if (!this.ocrReady || this.ocrFailed) return;
     if (!codes.length) {
       await this.evaluateTextOnly(w, h, now);
@@ -309,7 +319,7 @@ export class SerialScanEngine {
 
     const needsEval = codes.filter((c) => {
       const rec = this.seen.get(c.text);
-      if (!rec || rec.count < this.minSightings()) return false;
+      if (!rec || rec.emitted || rec.count < this.minSightings()) return false;
       if (rec.verdict === null) return true;
       return rec.verdict === "other" && now - rec.verdictAt > RETRY_OTHER_MS;
     });
