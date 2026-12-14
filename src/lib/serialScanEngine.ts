@@ -306,7 +306,6 @@ export class SerialScanEngine {
       await this.evaluateTextOnly(w, h, now);
       return;
     }
-    this.textCandidate = null;
 
     const needsEval = codes.filter((c) => {
       const rec = this.seen.get(c.text);
@@ -316,6 +315,7 @@ export class SerialScanEngine {
     });
     if (!needsEval.length) return;
 
+    this.publishOverlay(codes, w, h, true);
     this.cb.onStatus({ kind: "analyzing" });
     const region = ocrRegionFor(codes, w, h);
     const t1 = performance.now();
@@ -338,6 +338,8 @@ export class SerialScanEngine {
     this.stats.ocrMs = Math.round(performance.now() - t1);
     this.cb.onStats?.({ ...this.stats });
     const picks = pickSerialBarcodes(codes, lines);
+    if (!picks.length) this.confirmText(lines);
+    else this.textCandidate = null;
     const pickedIds = new Map(picks.map((p) => [p.barcode.id, p]));
 
     for (const c of codes) {
@@ -376,10 +378,20 @@ export class SerialScanEngine {
     const start = performance.now();
     try {
       const lines = await withTimeout(ocrRegion(this.canvas, { x: 0, y: 0, w, h }), OCR_TIMEOUT_MS);
-      if (!this.running || this.paused || !this.opts.serialOnly()) return;
+      if (!this.running || this.paused || document.hidden || !this.opts.serialOnly()) return;
       this.ocrFails = 0;
       this.stats.ocrMs = Math.round(performance.now() - start);
       this.cb.onStats?.({ ...this.stats });
+      this.confirmText(lines);
+    } catch (e) {
+      this.textCandidate = null;
+      this.stats.error = "OCR: " + (e instanceof Error ? e.message : String(e));
+      this.cb.onStats?.({ ...this.stats });
+      if (++this.ocrFails >= OCR_MAX_FAILS) this.ocrFailed = this.stats.error;
+    }
+  }
+
+  private confirmText(lines: import("@/utils/serialLabel").OcrLine[]) {
       const candidates = new Map<string, string>();
       for (const line of lines) {
         const match = matchSerialLines(line, lines);
@@ -397,12 +409,6 @@ export class SerialScanEngine {
         this.cb.onSerial({ text: value, format: "OCR_TEXT", reason: "ocr-text", label });
       }
       this.textCandidate = value;
-    } catch (e) {
-      this.textCandidate = null;
-      this.stats.error = "OCR: " + (e instanceof Error ? e.message : String(e));
-      this.cb.onStats?.({ ...this.stats });
-      if (++this.ocrFails >= OCR_MAX_FAILS) this.ocrFailed = this.stats.error;
-    }
   }
 
   /** El usuario tocó un recuadro: se registra tal cual, sin esperar al OCR. */
