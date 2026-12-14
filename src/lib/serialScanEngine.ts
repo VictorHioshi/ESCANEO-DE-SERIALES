@@ -212,7 +212,7 @@ export class SerialScanEngine {
 
   private async tick() {
     if (!this.running) return;
-    if (this.paused) return this.schedule(250);
+    if (this.paused || document.hidden) return this.schedule(500);
 
     try {
       const tStart = performance.now();
@@ -226,7 +226,7 @@ export class SerialScanEngine {
       this.cycleMs = this.cycleMs
         ? 0.5 * this.cycleMs + 0.5 * (detectDone - tStart + LOOP_DELAY_MS)
         : detectDone - tStart + LOOP_DELAY_MS;
-      if (!this.running || this.paused) return this.schedule(LOOP_DELAY_MS);
+      if (!this.running || this.paused || document.hidden) return this.schedule(LOOP_DELAY_MS);
       if (detectDone - this.lastStatsAt >= 500) {
         this.lastStatsAt = detectDone;
         this.cb.onStats?.({ ...this.stats });
@@ -333,7 +333,7 @@ export class SerialScanEngine {
       }
       return;
     }
-    if (!this.running || this.paused || !this.opts.serialOnly()) return;
+    if (!this.running || this.paused || document.hidden || !this.opts.serialOnly()) return;
     this.ocrFails = 0;
     this.stats.ocrMs = Math.round(performance.now() - t1);
     this.cb.onStats?.({ ...this.stats });
