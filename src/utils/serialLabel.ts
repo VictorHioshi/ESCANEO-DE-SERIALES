@@ -203,6 +203,23 @@ export interface SerialPick {
  * Dado lo que se ve en el cuadro (códigos + líneas de texto OCR), devuelve SOLO los
  * códigos que están rotulados como número de serie.
  */
+/** Resolve a standalone value immediately below an explicit serial label. */
+export function matchSerialLines(line: OcrLine, lines: OcrLine[]): LabelMatch | null {
+  const match = matchSerialLabel(line.text);
+  if (!match || match.token) return match;
+  const h = boxHeight(line.box);
+  const candidates = lines.filter((other) => {
+    if (other === line) return false;
+    const gap = other.box.y0 - line.box.y1;
+    const aligned = Math.abs(other.box.x0 - line.box.x0) <= 2 * h;
+    return gap >= -0.15 * h && gap <= 1.5 * h && aligned &&
+      /^[A-Z0-9][A-Z0-9_./-]{4,63}$/i.test(other.text.trim()) &&
+      /[0-9]/.test(other.text);
+  });
+  if (candidates.length !== 1) return match;
+  return { ...match, token: candidates[0].text.trim() };
+}
+
 export function pickSerialBarcodes(
   barcodes: DetectedBarcode[],
   lines: OcrLine[]
@@ -223,7 +240,7 @@ export function pickSerialBarcodes(
   }
 
   for (const line of lines) {
-    const match = matchSerialLabel(line.text);
+    const match = matchSerialLines(line, lines);
     if (!match) continue;
 
     // 1) Por TEXTO: el valor impreso junto al rótulo coincide con un código.
@@ -254,7 +271,7 @@ export function pickSerialBarcodes(
     if (!ranked.length) continue;
     const [first, second] = ranked;
     // Ambiguo: el rótulo queda casi a medio camino entre dos códigos. No adivinamos.
-    if (second && first.d > 0.25 * first.h && second.d < 1.6 * first.d) continue;
+    if (second && second.d - first.d <= Math.max(5, 0.2 * first.h)) continue;
     if (!picks.has(first.b.id)) {
       picks.set(first.b.id, { barcode: first.b, reason: "position", label: match.keyword });
     }
