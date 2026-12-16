@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, development/wms-serial-integration]
     tags: ["v*"]
   pull_request:
     branches: [main, master]
@@ -70,6 +70,9 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      - name: Exact serial identity tests
+        run: node scripts/test-exact-serial.cjs
+
       - name: Type-check (strict)
         run: npm run type-check
 
@@ -127,7 +130,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: serial-data-apk
+          name: serial-data-apk-${{ github.sha }}
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
           retention-days: 30
