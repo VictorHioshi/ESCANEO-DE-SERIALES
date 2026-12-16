@@ -17,3 +17,22 @@ export function compareExact(physical:string[],document:string[]){
  const a=count(physical),b=count(document)
  return {matches:Array.from(a.keys()).filter(x=>b.has(x)),missing:Array.from(b.keys()).filter(x=>!a.has(x)),extra:Array.from(a.keys()).filter(x=>!b.has(x)),duplicatePhysical:Array.from(a).filter(([,n])=>n>1).map(([s])=>s),duplicateDocument:Array.from(b).filter(([,n])=>n>1).map(([s])=>s),complete:physical.length>0&&physical.length===document.length&&a.size===physical.length&&b.size===document.length&&Array.from(a.keys()).every(x=>b.has(x))}
 }
+
+// Document OCR: exact whole-token comparison, with line context. Never silently
+// certify the document from the intersection alone: unknown rows need review.
+export function documentEvidence(text:string,physical:string[]){
+ const expected=new Set(physical.filter(validSerial));
+ const occurrences=new Map<string,number>(),candidates:{line:number;text:string;serial:string}[]=[];
+ const lines=text.split(/\r?\n/);
+ for(let i=0;i<lines.length;i++){
+  const line=lines[i];
+  // Preserve punctuation inside tokens, never use a substring of another code.
+  const tokens=line.match(/[A-Za-z0-9][A-Za-z0-9._/-]*/g)||[];
+  for(const serial of tokens){
+   if(!expected.has(serial))continue;
+   occurrences.set(serial,(occurrences.get(serial)||0)+1);
+   candidates.push({line:i+1,text:line,serial});
+  }
+ }
+ return {matches:Array.from(occurrences.keys()),missing:Array.from(expected).filter(s=>!occurrences.has(s)),repeated:Array.from(occurrences).filter(([,n])=>n>1).map(([s])=>s),candidates};
+}
