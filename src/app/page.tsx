@@ -10,6 +10,7 @@ import {
   ScanLine,
   ListChecks,
 } from "lucide-react";
+import DocumentSerialReview from "@/components/DocumentSerialReview";
 import BarcodeScanner from "@/components/BarcodeScanner";
 import ReconciliationDashboard from "@/components/ReconciliationDashboard";
 import { useScannerStorage } from "@/hooks/useScannerStorage";
@@ -231,6 +232,8 @@ export default function HomePage() {
               </div>
             )}
           </section>
+
+          <DocumentSerialReview scans={state.scans.map(s=>s.rawCode)} />
 
           {/* Escáner */}
           <BarcodeScanner
