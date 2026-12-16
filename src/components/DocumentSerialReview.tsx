@@ -1,10 +1,12 @@
 "use client";
 import {useMemo,useRef,useState} from "react";
+import {exportReceipt} from "@/utils/receiptExport";
+import type {ProductSession} from "@/utils/productSessions";
 import type {DocumentDraft} from "@/types/scanner";
 import {compareExact,explicitSerials,validSerial} from "@/utils/exactSerial";
 import {ocrRegion} from "@/lib/vision";
 const parse=(s:string)=>s.split(/[\r\n\t,;]+/).map(x=>x.trim()).filter(Boolean);
-export default function DocumentSerialReview({scans,draft,onDraft,onBusy}:{scans:string[];draft:DocumentDraft;onDraft:(patch:Partial<DocumentDraft>)=>void;onBusy:(v:boolean)=>void}){
+export default function DocumentSerialReview({scans,draft,onDraft,onBusy,session}:{session:ProductSession;scans:string[];draft:DocumentDraft;onDraft:(patch:Partial<DocumentDraft>)=>void;onBusy:(v:boolean)=>void}){
  const {physical,document,recognized,expected}=draft;
  const setPhysical=(physical:string)=>onDraft({physical}),setDocument=(document:string)=>onDraft({document}),setRecognized=(recognized:string)=>onDraft({recognized}),setExpected=(expected:string)=>onDraft({expected});
  const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
@@ -53,6 +55,8 @@ export default function DocumentSerialReview({scans,draft,onDraft,onBusy}:{scans
   {[["Faltantes",result.missing],["Ajenos",result.extra],["Duplicados físicos",result.duplicatePhysical],["Duplicados documento",result.duplicateDocument],["Inválidos",invalid]].map(([title,values])=><details key={String(title)} className="text-sm"><summary>{String(title)} ({(values as string[]).length})</summary><p className="break-all">{(values as string[]).join(", ")}</p></details>)}
   <p className="font-semibold">{ready?"Listas coinciden con la cantidad declarada; revisión humana obligatoria.":"Recepción pendiente de conciliación."}</p>
   <button type="button" disabled={!ready||busy} onClick={()=>void copy()} className="rounded border border-warehouse-border p-2 disabled:opacity-40">Copiar lista conciliada</button>
+  <button type="button" disabled={!ready||busy||session.id==="legacy"||!session.reference} onClick={()=>void exportReceipt(session,count,a,b).then(()=>setMessage("Archivo de recepción preparado.")).catch(e=>setMessage(e instanceof Error?e.message:"No se pudo compartir."))} className="rounded border border-warehouse-border p-2 disabled:opacity-40">Compartir recepción de este producto con WMS</button>
+  {!session.reference&&<p className="text-xs">Para transferir al WMS crea una sesión con la referencia del ingreso.</p>}
   {message&&<p role="status" className="text-sm">{message}</p>}
  </section>
 }
