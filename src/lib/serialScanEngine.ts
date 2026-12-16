@@ -9,6 +9,7 @@
  *   4. Solo emite (onSerial) los códigos rotulados como serial. Los demás se
  *      ignoran, pero se dibujan en gris para que se vea que fueron analizados.
  */
+import { explicitSerials, gs1ExplicitSerial, validSerial } from "@/utils/exactSerial";
 import { detectBarcodes, getOcrPhase, loadOcr, ocrRegion, onOcrProgress } from "@/lib/vision";
 import {
   ocrRegionFor,
@@ -121,6 +122,9 @@ export class SerialScanEngine {
   private canvas = document.createElement("canvas");
   private seen = new Map<string, Seen>();
 
+  private lastTextOcr = 0;
+  private textSeen = new Map<string, number>();
+  private textEmitted = new Set<string>();
   private ocrReady = false;
   private ocrFailed: string | null = null;
   private stats: EngineStats = { decodeMs: null, ocrMs: null, error: null };
@@ -139,6 +143,7 @@ export class SerialScanEngine {
     if (this.running) return;
     this.running = true;
     this.seen.clear();
+    this.textSeen.clear(); this.textEmitted.clear(); this.lastTextOcr=0;
     this.cb.onStatus({ kind: "loading-ocr" });
 
     // Carga del OCR en segundo plano mientras ya se detectan códigos.
@@ -223,13 +228,14 @@ export class SerialScanEngine {
       const now = Date.now();
       this.updateSightings(codes, now);
 
-      const filterOn = this.opts.serialOnly() && !this.ocrFailed;
+      const filterOn = this.opts.serialOnly();
       if (filterOn) {
-        await this.evaluateWithLabels(codes, frame.w, frame.h, now);
+        if (!this.ocrFailed) await this.evaluateWithLabels(codes, frame.w, frame.h, now);
       } else {
         this.emitUnfiltered(codes);
       }
 
+      if(!this.running||this.paused)return;
       this.publishOverlay(codes, frame.w, frame.h, filterOn);
       this.publishStatus(codes, filterOn);
       if (this.stats.error) {
@@ -275,7 +281,7 @@ export class SerialScanEngine {
       if (!rec || rec.emitted || rec.count < this.minSightings()) continue;
       rec.emitted = true;
       rec.verdict = "serial";
-      this.cb.onSerial({ text: c.text, format: c.format, reason: "unfiltered", label: null });
+      if(validSerial(c.text)) this.cb.onSerial({ text: c.text, format: c.format, reason: "unfiltered", label: null });
     }
   }
 
@@ -286,7 +292,7 @@ export class SerialScanEngine {
     h: number,
     now: number
   ) {
-    if (!this.ocrReady || !codes.length) return;
+    if (!this.ocrReady || now-this.lastTextOcr<1800) return;
 
     const needsEval = codes.filter((c) => {
       const rec = this.seen.get(c.text);
@@ -294,10 +300,11 @@ export class SerialScanEngine {
       if (rec.verdict === null) return true;
       return rec.verdict === "other" && now - rec.verdictAt > RETRY_OTHER_MS;
     });
-    if (!needsEval.length) return;
+    this.lastTextOcr=now;
 
     this.cb.onStatus({ kind: "analyzing" });
-    const region = ocrRegionFor(codes, w, h);
+    // Full frame: printed S/N can exist without any readable barcode.
+    const region = {x:0,y:0,w,h};
     const t1 = performance.now();
     let lines;
     try {
@@ -316,7 +323,19 @@ export class SerialScanEngine {
     this.ocrFails = 0;
     this.stats.ocrMs = Math.round(performance.now() - t1);
     this.cb.onStats?.({ ...this.stats });
-    const picks = pickSerialBarcodes(codes, lines);
+    if(!this.running||this.paused)return;
+    const printed = new Set(lines.flatMap(line=>explicitSerials(line.text)));
+    // Two consecutive OCR passes, or exact labeled barcode agreement. Never accept fuzzy/proximity alone.
+    const previous=this.textSeen; this.textSeen=new Map();
+    for(const value of printed){
+      const n=(previous.get(value)||0)+1; this.textSeen.set(value,n);
+      const matched=codes.some(c=>c.text===value||gs1ExplicitSerial(c.text)===value);
+      if((n>=2||matched)&&!this.textEmitted.has(value)){
+        this.textEmitted.add(value);
+        this.cb.onSerial({text:value,format:'OCR',reason:'token',label:'S/N'});
+      }
+    }
+    const picks = pickSerialBarcodes(codes, lines).filter(p=>p.reason==='token'&&(printed.has(p.barcode.text)||printed.has(gs1ExplicitSerial(p.barcode.text)||'')));
     const pickedIds = new Map(picks.map((p) => [p.barcode.id, p]));
 
     for (const c of codes) {
@@ -331,12 +350,7 @@ export class SerialScanEngine {
       rec.verdictAt = Date.now();
       if (pick && !rec.emitted) {
         rec.emitted = true;
-        this.cb.onSerial({
-          text: c.text,
-          format: c.format,
-          reason: pick.reason,
-          label: pick.label,
-        });
+        // Already emitted by the exact printed-value path above.
       }
     }
     // El OCR puede tardar segundos: lo que seguía en cuadro no debe contarse como ausente.
