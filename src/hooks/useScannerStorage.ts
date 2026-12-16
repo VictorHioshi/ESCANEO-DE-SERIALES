@@ -1,308 +1,89 @@
 "use client";
+import {useCallback,useEffect,useRef,useState} from "react";
+import type {DocumentDraft,ExpectedSerialEntry,NormalizationConfig,NormalizedScan,PersistedState,ScannerConfig} from "@/types/scanner";
+import {defaultNormalizationConfig} from "@/utils/serialNormalizer";
+import {sessionStorageKey} from "@/utils/productSessions";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  ExpectedSerialEntry,
-  NormalizationConfig,
-  NormalizedScan,
-  PersistedState,
-  ScannerConfig,
-} from "@/types/scanner";
-import { defaultNormalizationConfig } from "@/utils/serialNormalizer";
-
-/**
- * Hook de persistencia local para Serial Data.
- *
- * Estrategia:
- *   - Estado principal (scans, expected, configs) en localStorage con clave única.
- *   - Si la lista de escaneos crece demasiado (> ~4 MB), se migra a IndexedDB
- *     automáticamente y localStorage guarda solo un puntero + resumen.
- *   - Auto-guardado: cada mutación relevante serializa el estado completo.
- *
- * El hook es "client-only": se inicializa vacío en el servidor (para SSR/SSG)
- * y se hidrata desde localStorage en el primer effect del cliente.
- */
-
-const STORAGE_KEY = "serialdata:persistence:v1";
-const IDB_DB_NAME = "serialdata-db";
-const IDB_STORE = "kv";
-const IDB_KEY = "persistence";
-// Umbral de tamaño: si el JSON serializado supera ~4MB, migramos a IndexedDB.
-const IDB_MIGRATION_THRESHOLD_BYTES = 4 * 1024 * 1024;
-
-const DEFAULT_SCANNER_CONFIG: ScannerConfig = {
-  cooldownMs: 1300,
-  soundEnabled: true,
-  vibrateEnabled: true,
-  torchOn: false,
-  facingMode: "environment",
-  serialOnly: true,
-};
-
-function emptyState(): PersistedState {
-  const now = new Date().toISOString();
-  return {
-    scans: [],
-    expected: [],
-    expectedFileName: "",
-    expectedColumn: "",
-    normalization: defaultNormalizationConfig(),
-    scanner: DEFAULT_SCANNER_CONFIG,
-    createdAt: now,
-    updatedAt: now,
-  };
+const DB="serialdata-db", STORE="kv";
+const queues=new Map<string,Promise<void>>();
+const blankDraft=():DocumentDraft=>({physical:"",document:"",recognized:"",expected:""});
+function emptyState():PersistedState{
+ const now=new Date().toISOString();
+ return {scans:[],expected:[],expectedFileName:"",expectedColumn:"",normalization:defaultNormalizationConfig(),scanner:{cooldownMs:1300,soundEnabled:true,vibrateEnabled:true,torchOn:false,facingMode:"environment",serialOnly:true},createdAt:now,updatedAt:now,documentDraft:blankDraft()};
 }
-
-/**
- * Hook que mantiene PersistedState sincronizado con localStorage / IndexedDB.
- */
-export function useScannerStorage() {
-  const [state, setState] = useState<PersistedState>(() => emptyState());
-  const [hydrated, setHydrated] = useState(false);
-  const [persistedViaIdb, setPersistedViaIdb] = useState(false);
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // --- Hidratación inicial ---
-  useEffect(() => {
-    let cancelled = false;
-
-    async function hydrate() {
-      try {
-        const rawLs = localStorage.getItem(STORAGE_KEY);
-        if (rawLs) {
-          const parsed = JSON.parse(rawLs) as PersistedState;
-          if (parsed && Array.isArray(parsed.scans)) {
-            if (!cancelled) {
-              setState(mergeWithDefaults(parsed));
-              setHydrated(true);
-            }
-            return;
-          }
-        }
-        // Si no había en localStorage, probamos IndexedDB (migración previa).
-        const idbData = await readFromIndexedDB(IDB_KEY);
-        if (idbData && !cancelled) {
-          setState(mergeWithDefaults(idbData as PersistedState));
-          setPersistedViaIdb(true);
-        }
-      } catch {
-        // ignore: estado corrupto -> reset.
-      } finally {
-        if (!cancelled) setHydrated(true);
-      }
-    }
-
-    hydrate();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // --- Auto-guardado debounced ---
-  const persist = useCallback((next: PersistedState) => {
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
-      void persistState(next).then((usedIdb) => setPersistedViaIdb(usedIdb));
-    }, 250);
-  }, []);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    persist(state);
-  }, [state, hydrated, persist]);
-
-  // --- Mutaciones públicas ---
-  const setScans = useCallback((updater: (prev: NormalizedScan[]) => NormalizedScan[]) => {
-    setState((s) => ({
-      ...s,
-      scans: updater(s.scans),
-      updatedAt: new Date().toISOString(),
-    }));
-  }, []);
-
-  const addScan = useCallback((scan: NormalizedScan) => {
-    setState((s) => ({
-      ...s,
-      scans: [...s.scans, scan],
-      updatedAt: new Date().toISOString(),
-    }));
-  }, []);
-
-  const clearScans = useCallback(() => {
-    setState((s) => ({
-      ...s,
-      scans: [],
-      updatedAt: new Date().toISOString(),
-    }));
-  }, []);
-
-  const setExpected = useCallback(
-    (expected: ExpectedSerialEntry[], fileName: string, column: string) => {
-      setState((s) => ({
-        ...s,
-        expected,
-        expectedFileName: fileName,
-        expectedColumn: column,
-        updatedAt: new Date().toISOString(),
-      }));
-    },
-    []
-  );
-
-  const setNormalization = useCallback((cfg: NormalizationConfig) => {
-    setState((s) => ({
-      ...s,
-      normalization: cfg,
-      updatedAt: new Date().toISOString(),
-    }));
-  }, []);
-
-  const setScannerConfig = useCallback((cfg: Partial<ScannerConfig>) => {
-    setState((s) => ({
-      ...s,
-      scanner: { ...s.scanner, ...cfg },
-      updatedAt: new Date().toISOString(),
-    }));
-  }, []);
-
-  const resetAll = useCallback(() => {
-    const fresh = emptyState();
-    setState(fresh);
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-    void removeFromIndexedDB(IDB_KEY).catch(() => undefined);
-  }, []);
-
-  return {
-    state,
-    hydrated,
-    persistedViaIdb,
-    setScans,
-    addScan,
-    clearScans,
-    setExpected,
-    setNormalization,
-    setScannerConfig,
-    resetAll,
-  };
+function restore(v:unknown):PersistedState{
+ if(!v||typeof v!=="object")throw Error("Formato de sesión inválido.");
+ const x=v as Partial<PersistedState>;
+ if(!Array.isArray(x.scans)||!Array.isArray(x.expected))throw Error("No se pudo verificar la sesión guardada.");
+ const base=emptyState(),draft=x.documentDraft;
+ return {...base,...x,normalization:{...base.normalization,...x.normalization},scanner:{...base.scanner,...x.scanner},documentDraft:draft&&["physical","document","recognized","expected"].every(k=>typeof draft[k as keyof DocumentDraft]==="string")?draft:blankDraft()};
 }
-
-// ---------------------------------------------------------------------------
-// Helpers de persistencia (localStorage + IndexedDB)
-// ---------------------------------------------------------------------------
-
-function mergeWithDefaults(partial: Partial<PersistedState>): PersistedState {
-  const base = emptyState();
-  return {
-    scans: Array.isArray(partial.scans) ? partial.scans : [],
-    expected: Array.isArray(partial.expected) ? partial.expected : [],
-    expectedFileName: partial.expectedFileName ?? "",
-    expectedColumn: partial.expectedColumn ?? "",
-    normalization: { ...base.normalization, ...(partial.normalization ?? {}) },
-    scanner: { ...base.scanner, ...(partial.scanner ?? {}) },
-    createdAt: partial.createdAt ?? base.createdAt,
-    updatedAt: new Date().toISOString(),
-  };
+function openDB():Promise<IDBDatabase>{
+ return new Promise((resolve,reject)=>{
+  const req=indexedDB.open(DB,1);
+  req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(STORE))req.result.createObjectStore(STORE)};
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+ });
 }
-
-async function persistState(next: PersistedState): Promise<boolean> {
-  const json = JSON.stringify(next);
-  // Si supera el umbral, guardamos en IndexedDB y dejamos en localStorage
-  // solo un puntero + resumen (sin scans).
-  if (json.length > IDB_MIGRATION_THRESHOLD_BYTES) {
-    try {
-      await writeToIndexedDB(IDB_KEY, next);
-      const summary: PersistedState = {
-        ...next,
-        scans: [], // no guardamos los scans en LS para no exceder la cuota.
-      };
-      localStorage.setItem(STORAGE_KEY + ":idb", "1");
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(summary));
-      return true;
-    } catch {
-      // Si IDB falla, intentamos LS aunque sea grande.
-      try {
-        localStorage.setItem(STORAGE_KEY, json);
-      } catch {
-        // Cuota excedida: el usuario deberá exportar y limpiar.
-      }
-      return false;
-    }
+async function readDB(key:string):Promise<unknown>{
+ const db=await openDB();
+ try{return await new Promise((resolve,reject)=>{
+  const tx=db.transaction(STORE,"readonly"),req=tx.objectStore(STORE).get(key);
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+ });}finally{db.close()}
+}
+async function writeDB(key:string,value:PersistedState):Promise<void>{
+ const db=await openDB();
+ try{await new Promise<void>((resolve,reject)=>{
+  const tx=db.transaction(STORE,"readwrite");tx.objectStore(STORE).put(value,key);
+  tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+ });}finally{db.close()}
+}
+// Session is immutable for each mounted workspace (parent uses key=session.id).
+export function useScannerStorage(sessionId="legacy"){
+ const key=sessionStorageKey(sessionId),idbKey=sessionId==="legacy"?"persistence":key;
+ const [state,setState]=useState<PersistedState>(emptyState),[hydrated,setHydrated]=useState(false),[storageError,setStorageError]=useState(""),[saving,setSaving]=useState(false);
+ const live=useRef(state),ready=useRef(false),mounted=useRef(false),revision=useRef(0);
+ useEffect(()=>{
+  let cancelled=false;mounted.current=true;ready.current=false;setHydrated(false);
+  async function hydrate(){
+   try{
+    await queues.get(key);
+    const local=localStorage.getItem(key),flag=localStorage.getItem(key+":idb");
+    let saved:unknown=local?JSON.parse(local):null;
+    if(flag||!local){const backup=await readDB(idbKey);if(backup)saved=backup;else if(flag)throw Error("Falta el respaldo IndexedDB. No se sobrescribirá la sesión.");}
+    if(cancelled)return;
+    const next=saved?restore(saved):emptyState();
+    live.current=next;setState(next);ready.current=true;setHydrated(true);
+   }catch(e){if(!cancelled)setStorageError(e instanceof Error?e.message:"No se pudo recuperar la sesión.");}
   }
-  try {
-    localStorage.setItem(STORAGE_KEY, json);
-    // Limpieza de bandera IDB si migró de vuelta.
-    localStorage.removeItem(STORAGE_KEY + ":idb");
-  } catch {
-    // Cuota excedida: intentamos IDB como respaldo.
-    try {
-      await writeToIndexedDB(IDB_KEY, next);
-      return true;
-    } catch {
-      // ignore
-    }
-  }
-  return false;
-}
-
-// --- IndexedDB helpers minimalistas ---
-
-function openIndexedDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === "undefined") {
-      reject(new Error("IndexedDB no disponible"));
-      return;
-    }
-    const req = indexedDB.open(IDB_DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+  void hydrate();
+  return()=>{cancelled=true;mounted.current=false;ready.current=false};
+ },[key,idbKey]);
+ const mutate=useCallback((fn:(old:PersistedState)=>PersistedState)=>{
+  if(!ready.current||!mounted.current)return;
+  const next={...fn(live.current),updatedAt:new Date().toISOString()};
+  live.current=next;setState(next);
+  const rev=++revision.current;
+  setSaving(true);setStorageError("");
+  const task=(queues.get(key)||Promise.resolve()).catch(()=>{}).then(async()=>{
+   // IndexedDB commit before pointer. No truncated local summary can overwrite data.
+   await writeDB(idbKey,next);
+   try{localStorage.setItem(key+":idb","1");}catch{/* IndexedDB still holds the full state. */}
+   try{localStorage.removeItem(key);}catch{/* preserve existing data if storage unavailable */}
   });
-}
-
-async function writeToIndexedDB(key: string, value: unknown): Promise<void> {
-  const db = await openIndexedDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, "readwrite");
-    tx.objectStore(IDB_STORE).put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  });
-}
-
-async function readFromIndexedDB<T>(key: string): Promise<T | null> {
-  try {
-    const db = await openIndexedDB();
-    return await new Promise<T | null>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, "readonly");
-      const req = tx.objectStore(IDB_STORE).get(key);
-      req.onsuccess = () => resolve((req.result as T) ?? null);
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    return null;
-  }
-}
-
-async function removeFromIndexedDB(key: string): Promise<void> {
-  try {
-    const db = await openIndexedDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).delete(key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // ignore
-  }
+  queues.set(key,task);
+  void task.then(()=>{if(mounted.current&&revision.current===rev)setSaving(false)},()=>{
+   if(mounted.current&&revision.current===rev){setSaving(false);setStorageError("No se pudo guardar. No cambies de sesión; exporta o vuelve a intentar.");}
+  }).finally(()=>{if(queues.get(key)===task)queues.delete(key)});
+ },[key,idbKey]);
+ const setScans=useCallback((fn:(old:NormalizedScan[])=>NormalizedScan[])=>mutate(s=>({...s,scans:fn(s.scans)})),[mutate]);
+ const addScan=useCallback((scan:NormalizedScan)=>mutate(s=>({...s,scans:[...s.scans,scan]})),[mutate]);
+ const clearScans=useCallback(()=>mutate(s=>({...s,scans:[]})),[mutate]);
+ const setExpected=useCallback((expected:ExpectedSerialEntry[],fileName:string,column:string)=>mutate(s=>({...s,expected,expectedFileName:fileName,expectedColumn:column})),[mutate]);
+ const setNormalization=useCallback((normalization:NormalizationConfig)=>mutate(s=>({...s,normalization})),[mutate]);
+ const setScannerConfig=useCallback((cfg:Partial<ScannerConfig>)=>mutate(s=>({...s,scanner:{...s.scanner,...cfg}})),[mutate]);
+ const setDocumentDraft=useCallback((patch:Partial<DocumentDraft>)=>mutate(s=>({...s,documentDraft:{...(s.documentDraft||blankDraft()),...patch}})),[mutate]);
+ const resetAll=useCallback(()=>mutate(()=>emptyState()),[mutate]);
+ return {state,hydrated,storageError,saving,persistedViaIdb:true,setScans,addScan,clearScans,setExpected,setNormalization,setScannerConfig,setDocumentDraft,resetAll};
 }
