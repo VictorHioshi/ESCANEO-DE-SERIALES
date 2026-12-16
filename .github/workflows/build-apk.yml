@@ -44,6 +44,16 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-serial-gradle-${{ hashFiles('package-lock.json', 'scripts/android-config/**') }}
+          restore-keys: |
+            ${{ runner.os }}-serial-gradle-
+
       - name: Configure Android SDK (pre-installed on ubuntu-latest)
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
@@ -83,9 +93,6 @@ jobs:
       - name: Build Next.js static export (out/)
         run: npm run build
 
-      - name: Install Capacitor CLI
-        run: npm install -g @capacitor/cli@^6
-
       - name: Add Android platform (if missing)
         run: |
           if [ ! -d "android" ]; then
@@ -117,7 +124,16 @@ jobs:
       - name: Build debug APK (default when no signing secrets)
         if: env.KEYSTORE_BASE64 == ''
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          if ./gradlew assembleDebug --no-daemon --max-workers=2 2>&1 | tee /tmp/serial-gradle.log; then exit 0; fi
+          if grep -Eq "429|Too Many Requests" /tmp/serial-gradle.log; then
+            echo "::warning::Maven rate limit; retrying once after cooldown"
+            sleep 60
+            ./gradlew assembleDebug --no-daemon --max-workers=2
+          else
+            exit 1
+          fi
 
       - name: Build release APK (signed)
         if: env.KEYSTORE_BASE64 != ''
