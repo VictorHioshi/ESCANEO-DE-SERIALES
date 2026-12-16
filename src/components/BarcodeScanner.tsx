@@ -113,6 +113,7 @@ export default function BarcodeScanner({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const engineRef = useRef<SerialScanEngine | null>(null);
+  const cameraGeneration=useRef(0), startingRef=useRef(false);
   const [overlay, setOverlay] = useState<{ items: OverlayItem[]; w: number; h: number }>({
     items: [],
     w: 0,
@@ -197,6 +198,8 @@ export default function BarcodeScanner({
         expectedSetRef.current
       );
 
+      // Keep the current batch visible to callbacks in the same frame.
+      scansRef.current=[...scansRef.current,result];
       // Feedback sensorial.
       if (configRef.current.soundEnabled) {
         if (result.status === "DUPLICADO") beepDuplicate();
@@ -248,6 +251,7 @@ export default function BarcodeScanner({
 
   // --- Inicio de cámara + motor de análisis ---
   const startScanner = useCallback(async () => {
+    if(startingRef.current||streamRef.current)return;
     setError(null);
     const video = videoRef.current;
     if (!video) return;
@@ -255,6 +259,8 @@ export default function BarcodeScanner({
       setError("Este dispositivo o navegador no permite acceder a la cámara.");
       return;
     }
+    startingRef.current=true;
+    const generation=++cameraGeneration.current;
     try {
       const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
       let stream: MediaStream;
@@ -281,9 +287,11 @@ export default function BarcodeScanner({
         });
       }
 
+      if(generation!==cameraGeneration.current){stream.getTracks().forEach(t=>t.stop());return;}
       streamRef.current = stream;
       video.srcObject = stream;
       await video.play();
+      if(generation!==cameraGeneration.current){stream.getTracks().forEach(t=>t.stop());return;}
 
       // El recuadro toma la proporción real del video (así el overlay coincide exacto).
       if (video.videoWidth && video.videoHeight) {
@@ -302,6 +310,8 @@ export default function BarcodeScanner({
         // ignore
       }
 
+      if(generation!==cameraGeneration.current){stream.getTracks().forEach(t=>t.stop());return;}
+      pausedRef.current=false;
       const engine = new SerialScanEngine(
         video,
         {
@@ -321,6 +331,7 @@ export default function BarcodeScanner({
       setIsRunning(true);
       setIsPaused(false);
     } catch (e) {
+      if(generation!==cameraGeneration.current)return;
       // getUserMedia rechaza con DOMException; mapeamos a mensajes entendibles.
       const name = e instanceof DOMException || (e && typeof e === "object" && "name" in e)
         ? String((e as { name: unknown }).name)
@@ -342,10 +353,12 @@ export default function BarcodeScanner({
       setCameraReady(false);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
-    }
+    }finally{if(generation===cameraGeneration.current)startingRef.current=false;}
   }, []);
 
   const stopScanner = useCallback(async () => {
+    cameraGeneration.current++;
+    startingRef.current=false;
     engineRef.current?.stop();
     engineRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
