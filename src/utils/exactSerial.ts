@@ -36,3 +36,26 @@ export function documentEvidence(text:string,physical:string[]){
  }
  return {matches:Array.from(occurrences.keys()),missing:Array.from(expected).filter(s=>!occurrences.has(s)),repeated:Array.from(occurrences).filter(([,n])=>n>1).map(([s])=>s),candidates};
 }
+
+// A label-only line can refer to one immediately adjacent value beneath it.
+// If several plausible values are present, do not guess.
+type LabelLine={text:string;box:{x0:number;y0:number;x1:number;y1:number}};
+const labelOnly=/^(?:S\s*[/\\.-]\s*N\.?|SN|SERIAL(?:\s+(?:NUMBER|NO\.?|NUM(?:BER)?\.?))?|N(?:[°º]|RO\.?|[ÚU]MERO)\s*(?:DE\s*)?SERIE|SERIE)\s*[:#]?\s*$/i;
+const nonSerial=/^(?:REF|LOT|LOTE|MODEL|MODELO|MAC|IMEI|GTIN|EAN|UPC|EXP|DATE|P\/N|PN|PART|FCC|CE|NUMBER|SERIE|SERIAL)$/i;
+export function extractLabelValues(lines:LabelLine[]):string[]{
+ const values=new Set(lines.flatMap(l=>explicitSerials(l.text)));
+ for(const label of lines){
+  if(!labelOnly.test(label.text.trim()))continue;
+  const h=Math.max(1,label.box.y1-label.box.y0);
+  const nearby=lines.filter(l=>{
+   if(l===label)return false;
+   const gap=l.box.y0-label.box.y1;
+   const overlap=Math.min(l.box.x1,label.box.x1)-Math.max(l.box.x0,label.box.x0);
+   return gap>=-0.2*h&&gap<=1.6*h&&(overlap>0||Math.abs(l.box.x0-label.box.x0)<=h);
+  });
+  if(nearby.length!==1)continue;
+  const value=nearby[0].text.trim();
+  if(validSerial(value)&&!nonSerial.test(value))values.add(value);
+ }
+ return Array.from(values);
+}
