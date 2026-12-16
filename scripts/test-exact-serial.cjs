@@ -35,3 +35,11 @@ assert.deepEqual(evidence.missing,['ABO123']);
 assert.deepEqual(evidence.repeated,['006465']);
 assert.equal(evidence.candidates.length,3);
 console.log('Document evidence: exact complete tokens, line context, no OCR substitutions');
+
+const {extractLabelValues}=m.exports;
+const line=(text,x0,y0,x1,y1)=>({text,box:{x0,y0,x1,y1}});
+assert.deepEqual(extractLabelValues([line('S/N:',10,10,40,22),line('006465',10,24,80,36),line('MODEL: X123',10,90,90,105)]),['006465']);
+assert.deepEqual(extractLabelValues([line('SN',10,10,40,22),line('4CE627BB5V',10,24,80,36),line('XBBV454825',15,25,110,37)]),[]);
+assert.deepEqual(extractLabelValues([line('S/N',10,10,40,22),line('LOT',10,24,80,36)]),[]);
+assert.deepEqual(extractLabelValues([line('Serial Number: XBBV454825',10,10,120,22)]),['XBBV454825']);
+console.log('Split label OCR: exact value, ambiguous and non-serial rejection');
