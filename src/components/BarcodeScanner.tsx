@@ -171,7 +171,7 @@ export default function BarcodeScanner({
 
       const now = Date.now();
       const cooldown = configRef.current.cooldownMs;
-      const codeKey = decodedText.trim().toUpperCase();
+      const codeKey = decodedText.trim();
 
       // Anti-rebote: si el MISMO código fue leído dentro del cooldown, ignoramos.
       const lastTs = lastCodeTimeRef.current.get(codeKey);
@@ -505,7 +505,7 @@ export default function BarcodeScanner({
                     height={h + 100}
                     fill="transparent"
                     style={{ pointerEvents: "all", cursor: "pointer" }}
-                    onClick={() => engineRef.current?.registerManually(it.text, it.format)}
+                    onClick={() => {if(window.confirm("¿Confirmas visualmente que "+it.text+" es el número de serie del equipo?"))engineRef.current?.registerManually(it.text,it.format)}}
                   />
                 </g>
               );
@@ -547,7 +547,7 @@ export default function BarcodeScanner({
                 ? "Apunta a la etiqueta: solo se registra el código rotulado S/N / Serial / N° de serie."
                 : "Modo sin filtro: se registra cualquier código detectado.")}
             {engineStatus.kind === "ocr-unavailable" &&
-              `OCR no disponible (${engineStatus.message}). Se registran todos los códigos (modo sin filtro).`}
+              `OCR no disponible (${engineStatus.message}). El modo serial no registra códigos sin validar. Detén e inicia la cámara o verifica manualmente.`}
           </p>
           <p className="text-warehouse-text">
             Si no se registra solo, <strong>toca el recuadro</strong> del serial.
