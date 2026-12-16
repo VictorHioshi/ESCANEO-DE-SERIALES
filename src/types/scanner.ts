@@ -99,7 +99,12 @@ export interface ScannerConfig {
 }
 
 /** Estructura persistida en localStorage. */
+export interface DocumentDraft {
+  physical:string; document:string; recognized:string; expected:string;
+}
+
 export interface PersistedState {
+  documentDraft?:DocumentDraft;
   scans: NormalizedScan[];
   expected: ExpectedSerialEntry[];
   expectedFileName: string;
