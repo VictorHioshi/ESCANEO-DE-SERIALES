@@ -27,3 +27,11 @@ assert.notEqual(sessionStorageKey(glucose.id),sessionStorageKey(nextGlucose.id))
 assert.equal(sessionStorageKey('legacy'),'serialdata:persistence:v1');
 assert.throws(()=>makeProductSession('bad',' ','','2026-12-16'));
 console.log('Product sessions have separate keys, including repeat deliveries');
+
+const {documentEvidence}=m.exports;
+const evidence=documentEvidence('001 548648\n002 006465\n003 X548648\n004 006465\n005 AB0123',['548648','006465','ABO123']);
+assert.deepEqual(evidence.matches,['548648','006465']);
+assert.deepEqual(evidence.missing,['ABO123']);
+assert.deepEqual(evidence.repeated,['006465']);
+assert.equal(evidence.candidates.length,3);
+console.log('Document evidence: exact complete tokens, line context, no OCR substitutions');
