@@ -12,7 +12,6 @@
 import { explicitSerials, gs1ExplicitSerial, validSerial } from "@/utils/exactSerial";
 import { detectBarcodes, getOcrPhase, loadOcr, ocrRegion, onOcrProgress } from "@/lib/vision";
 import {
-  ocrRegionFor,
   pickSerialBarcodes,
   type DetectedBarcode,
   type PickReason,
@@ -235,7 +234,7 @@ export class SerialScanEngine {
         this.emitUnfiltered(codes);
       }
 
-      if(!this.running||this.paused)return;
+      if(!this.running||this.paused)return this.schedule(LOOP_DELAY_MS);
       this.publishOverlay(codes, frame.w, frame.h, filterOn);
       this.publishStatus(codes, filterOn);
       if (this.stats.error) {
