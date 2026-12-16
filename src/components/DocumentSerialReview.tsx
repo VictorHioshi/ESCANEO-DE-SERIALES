@@ -3,7 +3,7 @@ import {useMemo,useRef,useState} from "react";
 import {exportReceipt} from "@/utils/receiptExport";
 import type {ProductSession} from "@/utils/productSessions";
 import type {DocumentDraft} from "@/types/scanner";
-import {compareExact,explicitSerials,validSerial} from "@/utils/exactSerial";
+import {compareExact,documentEvidence,explicitSerials,validSerial} from "@/utils/exactSerial";
 import {ocrRegion} from "@/lib/vision";
 const parse=(s:string)=>s.split(/[\r\n\t,;]+/).map(x=>x.trim()).filter(Boolean);
 export default function DocumentSerialReview({scans,draft,onDraft,onBusy,session}:{session:ProductSession;scans:string[];draft:DocumentDraft;onDraft:(patch:Partial<DocumentDraft>)=>void;onBusy:(v:boolean)=>void}){
@@ -13,9 +13,10 @@ export default function DocumentSerialReview({scans,draft,onDraft,onBusy,session
  const lock=useRef(false);
  const a=useMemo(()=>parse(physical),[physical]),b=useMemo(()=>parse(document),[document]);
  const result=useMemo(()=>compareExact(a,b),[a,b]);
+ const evidence=useMemo(()=>documentEvidence(recognized,a),[recognized,a]);
  const invalid=[...a,...b].filter(s=>!validSerial(s));
  const count=Number(expected);
- const ready=expected.trim()!==""&&Number.isSafeInteger(count)&&count>0&&count===a.length&&result.complete&&!invalid.length;
+ const ready=expected.trim()!==""&&Number.isSafeInteger(count)&&count>0&&count<=1000&&count===a.length&&result.complete&&!invalid.length;
  async function photos(files:File[]){
   if(lock.current||!files.length)return;
   lock.current=true;setBusy(true);onBusy(true);setMessage("");
@@ -47,9 +48,17 @@ export default function DocumentSerialReview({scans,draft,onDraft,onBusy,session
   <button type="button" className="rounded border border-warehouse-border p-2" onClick={useScans}>Usar lecturas físicas actuales ({scans.length})</button>
   <label className="block text-sm">Seriales físicos (uno por línea)<textarea className={style} rows={5} value={physical} onChange={e=>setPhysical(e.target.value)}/></label>
   <label className="block text-sm">Fotografías de guía / internamiento<input type="file" accept="image/*" multiple disabled={busy} className="block w-full text-sm" onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value="";void photos(files)}}/></label>
+  <label className="block text-sm">Tomar foto de una hoja<input type="file" accept="image/*" capture="environment" disabled={busy} className="block w-full text-sm" onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value="";void photos(files)}}/></label>
   {busy&&<p>Reconociendo texto en el dispositivo…</p>}
   <label className="block text-sm">Texto OCR para revisión<textarea className={style} disabled={busy} rows={5} value={recognized} onChange={e=>setRecognized(e.target.value)}/></label>
   <button type="button" disabled={busy} className="rounded border border-warehouse-border p-2" onClick={()=>{const values=explicitSerials(recognized);if(values.length)setDocument([document,values.join("\n")].filter(Boolean).join("\n"));setMessage(values.length?"Candidatos rotulados añadidos. Revisa contra todas las hojas.":"No encontré rótulos S/N. Copia la columna correspondiente desde el texto OCR.")}}>Extraer candidatos con rótulo S/N</button>
+  <div className="rounded border border-warehouse-border p-3 space-y-2">
+   <strong>Coincidencias encontradas en las fotografías</strong>
+   <p className="text-sm">{evidence.matches.length} de {new Set(a).size} seriales físicos localizados literalmente · {evidence.repeated.length} repetidos en el texto</p>
+   <details><summary className="text-sm">Ver coincidencias y contexto de la línea</summary><div className="max-h-64 overflow-auto">{evidence.candidates.map((x,i)=><p key={i} className="text-xs break-all"><b>{x.serial}</b> · línea {x.line}: {x.text}</p>)}</div></details>
+   <details><summary className="text-sm">No encontrados ({evidence.missing.length})</summary><p className="break-all text-xs">{evidence.missing.join(", ")}</p></details>
+   <p className="text-xs text-warehouse-muted">Esta búsqueda orienta la revisión; no acredita que el documento no tenga seriales ajenos. Comprueba todas las filas de las hojas originales y añade los seriales que falten en la lista documental.</p>
+  </div>
   <label className="block text-sm">Lista documental revisada (uno por línea)<textarea className={style} rows={5} value={document} onChange={e=>setDocument(e.target.value)}/></label>
   <div className="grid grid-cols-2 gap-2 text-sm"><p>Coinciden: {result.matches.length}</p><p>Faltan: {result.missing.length}</p><p>Ajenos: {result.extra.length}</p><p>Duplicados físicos: {result.duplicatePhysical.length}</p><p>Duplicados documento: {result.duplicateDocument.length}</p><p>Formato inválido: {invalid.length}</p></div>
   {[["Faltantes",result.missing],["Ajenos",result.extra],["Duplicados físicos",result.duplicatePhysical],["Duplicados documento",result.duplicateDocument],["Inválidos",invalid]].map(([title,values])=><details key={String(title)} className="text-sm"><summary>{String(title)} ({(values as string[]).length})</summary><p className="break-all">{(values as string[]).join(", ")}</p></details>)}
