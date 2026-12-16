@@ -1,0 +1,55 @@
+"use client";
+import {useMemo,useRef,useState} from "react";
+import {compareExact,explicitSerials,validSerial} from "@/utils/exactSerial";
+import {ocrRegion} from "@/lib/vision";
+const parse=(s:string)=>s.split(/[\r\n\t,;]+/).map(x=>x.trim()).filter(Boolean);
+export default function DocumentSerialReview({scans}:{scans:string[]}){
+ const [physical,setPhysical]=useState(""),[document,setDocument]=useState(""),[recognized,setRecognized]=useState("");
+ const [expected,setExpected]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ const lock=useRef(false);
+ const a=useMemo(()=>parse(physical),[physical]),b=useMemo(()=>parse(document),[document]);
+ const result=useMemo(()=>compareExact(a,b),[a,b]);
+ const invalid=[...a,...b].filter(s=>!validSerial(s));
+ const count=Number(expected);
+ const ready=expected.trim()!==""&&Number.isSafeInteger(count)&&count>0&&count===a.length&&result.complete&&!invalid.length;
+ async function photos(files:File[]){
+  if(lock.current||!files.length)return;
+  lock.current=true;setBusy(true);setMessage("");
+  try{
+   for(const file of files){
+    if(!file.type.startsWith("image/")||file.size>25*1024*1024)throw Error("Usa fotos de hasta 25 MB.");
+    const bitmap=await createImageBitmap(file);
+    try{
+     const scale=Math.min(1,3000/Math.max(bitmap.width,bitmap.height));
+     const canvas=window.document.createElement("canvas");canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+     const ctx=canvas.getContext("2d");if(!ctx)throw Error("No pude preparar la foto.");
+     ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+     const lines=await ocrRegion(canvas,{x:0,y:0,w:canvas.width,h:canvas.height});
+     const text=lines.map(l=>l.text).join("\n");
+     setRecognized(old=>[old,text].filter(Boolean).join("\n"));
+    }finally{bitmap.close()}
+   }
+   setMessage("Fotos leídas localmente. Revisa el texto y copia únicamente la columna de seriales a la lista documental.");
+  }catch(e){setMessage(e instanceof Error?e.message:"No se pudo leer la fotografía.")}
+  finally{setBusy(false);lock.current=false}
+ }
+ function useScans(){setPhysical(scans.join("\n"));setMessage("Revisa las lecturas físicas y elimina solamente las lecturas repetidas del mismo equipo.")}
+ async function copy(){try{await navigator.clipboard.writeText(a.join("\n"));setMessage("Lista conciliada copiada para revisión en WMS.")}catch{setMessage("No se pudo copiar; selecciona la lista física manualmente.")}}
+ const style="w-full rounded border border-warehouse-border bg-warehouse-bg p-2 font-mono text-sm";
+ return <section className="rounded-xl border border-warehouse-border bg-warehouse-panel p-4 space-y-3">
+  <h2 className="font-semibold text-lg">Recepción: equipos vs. documento</h2><p className="text-xs text-warehouse-muted">Comparación literal independiente de la normalización anterior. No guarda en Supabase. Revisa las dos listas contra los originales.</p>
+  <label className="block text-sm">Cantidad de equipos según guía<input className={style} inputMode="numeric" value={expected} onChange={e=>setExpected(e.target.value)}/></label>
+  <button type="button" className="rounded border border-warehouse-border p-2" onClick={useScans}>Usar lecturas físicas actuales ({scans.length})</button>
+  <label className="block text-sm">Seriales físicos (uno por línea)<textarea className={style} rows={5} value={physical} onChange={e=>setPhysical(e.target.value)}/></label>
+  <label className="block text-sm">Fotografías de guía / internamiento<input type="file" accept="image/*" multiple disabled={busy} className="block w-full text-sm" onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value="";void photos(files)}}/></label>
+  {busy&&<p>Reconociendo texto en el dispositivo…</p>}
+  <label className="block text-sm">Texto OCR para revisión<textarea className={style} rows={5} value={recognized} onChange={e=>setRecognized(e.target.value)}/></label>
+  <button type="button" disabled={busy} className="rounded border border-warehouse-border p-2" onClick={()=>{const values=explicitSerials(recognized);if(values.length)setDocument(old=>[old,values.join("\n")].filter(Boolean).join("\n"));setMessage(values.length?"Candidatos rotulados añadidos. Revisa contra todas las hojas.":"No encontré rótulos S/N. Copia la columna correspondiente desde el texto OCR.")}}>Extraer candidatos con rótulo S/N</button>
+  <label className="block text-sm">Lista documental revisada (uno por línea)<textarea className={style} rows={5} value={document} onChange={e=>setDocument(e.target.value)}/></label>
+  <div className="grid grid-cols-2 gap-2 text-sm"><p>Coinciden: {result.matches.length}</p><p>Faltan: {result.missing.length}</p><p>Ajenos: {result.extra.length}</p><p>Duplicados físicos: {result.duplicatePhysical.length}</p><p>Duplicados documento: {result.duplicateDocument.length}</p><p>Formato inválido: {invalid.length}</p></div>
+  {[["Faltantes",result.missing],["Ajenos",result.extra],["Duplicados físicos",result.duplicatePhysical],["Duplicados documento",result.duplicateDocument],["Inválidos",invalid]].map(([title,values])=><details key={String(title)} className="text-sm"><summary>{String(title)} ({(values as string[]).length})</summary><p className="break-all">{(values as string[]).join(", ")}</p></details>)}
+  <p className="font-semibold">{ready?"Listas coinciden con la cantidad declarada; revisión humana obligatoria.":"Recepción pendiente de conciliación."}</p>
+  <button type="button" disabled={!ready||busy} onClick={()=>void copy()} className="rounded border border-warehouse-border p-2 disabled:opacity-40">Copiar lista conciliada</button>
+  {message&&<p role="status" className="text-sm">{message}</p>}
+ </section>
+}
