@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Upload,
   FileSpreadsheet,
@@ -10,6 +10,7 @@ import {
   ScanLine,
   ListChecks,
 } from "lucide-react";
+import {makeProductSession,validRegistry,validSessionName,type ProductSession} from "@/utils/productSessions";
 import DocumentSerialReview from "@/components/DocumentSerialReview";
 import BarcodeScanner from "@/components/BarcodeScanner";
 import ReconciliationDashboard from "@/components/ReconciliationDashboard";
@@ -24,7 +25,42 @@ import type {
   ScannerConfig,
 } from "@/types/scanner";
 
-export default function HomePage() {
+const REGISTRY="serialdata:product-registry:v1";
+const legacy:ProductSession={id:"legacy",product:"Registros anteriores sin clasificar",reference:"",createdAt:""};
+export default function HomePage(){
+ const [sessions,setSessions]=useState<ProductSession[]>([]),[active,setActive]=useState<ProductSession|null>(null);
+ const [name,setName]=useState(""),[reference,setReference]=useState(""),[loaded,setLoaded]=useState(false),[error,setError]=useState("");
+ useEffect(()=>{
+  try{const raw=localStorage.getItem(REGISTRY);const list:unknown=raw?JSON.parse(raw):[];
+   if(!validRegistry(list))throw Error("Registro de sesiones no válido. No se sobrescribirá.");
+   setSessions(list);setLoaded(true);
+  }catch(e){setError(e instanceof Error?e.message:"No se pudo recuperar la lista de productos.")}
+ },[]);
+ function create(){
+  if(!loaded||!validSessionName(name)||sessions.length>=500)return;
+  try{
+   const session=makeProductSession(crypto.randomUUID(),name,reference,new Date().toISOString());
+   const next=[session,...sessions];localStorage.setItem(REGISTRY,JSON.stringify(next));
+   setSessions(next);setActive(session);setName("");setReference("");setError("");
+  }catch(e){setError(e instanceof Error?e.message:"No se pudo crear sesión.")}
+ }
+ if(active)return <ProductWorkspace key={active.id} session={active} onBack={()=>setActive(null)}/>;
+ return <main className="mx-auto max-w-3xl p-4 space-y-4">
+  <header><h1 className="text-2xl font-bold">Serial Data — Recepción por producto</h1><p className="text-sm text-warehouse-muted">Elige el producto antes de abrir la cámara. Cada ingreso mantiene sus propias lecturas y documentos, incluso si el nombre del producto se repite.</p></header>
+  <section className="rounded-xl border border-warehouse-border bg-warehouse-panel p-4 space-y-3">
+   <h2 className="font-semibold">Nueva sesión</h2>
+   <label className="block text-sm">Nombre del producto<input className="w-full rounded border border-warehouse-border bg-warehouse-bg p-3" value={name} maxLength={120} onChange={e=>setName(e.target.value)} placeholder="Ej. Glucómetro Accu-Chek, CPU HP"/></label>
+   <label className="block text-sm">Guía, OC o referencia (opcional)<input className="w-full rounded border border-warehouse-border bg-warehouse-bg p-3" value={reference} maxLength={160} onChange={e=>setReference(e.target.value)} placeholder="Ej. Guía 001-123"/></label>
+   <button disabled={!loaded||!validSessionName(name)||sessions.length>=500} className="w-full rounded bg-warehouse-accent p-3 font-semibold text-black disabled:opacity-40" onClick={create}>Crear sesión de este producto</button>
+  </section>
+  <h2 className="font-semibold">Sesiones guardadas ({sessions.length})</h2>
+  {sessions.map(s=><button key={s.id} className="block w-full text-left rounded border border-warehouse-border bg-warehouse-panel p-3" onClick={()=>setActive(s)}><strong>{s.product}</strong><p className="text-xs text-warehouse-muted">{s.reference||"Sin referencia"} · {new Date(s.createdAt).toLocaleString("es-PE")}</p><span className="text-sm text-warehouse-accent">Abrir sesión</span></button>)}
+  <button className="block w-full rounded border border-warehouse-border p-3 text-left" onClick={()=>setActive(legacy)}>Consultar registros anteriores sin clasificar</button>
+  {error&&<p role="alert" className="text-warehouse-err">{error}</p>}
+ </main>;
+}
+
+function ProductWorkspace({session,onBack}:{session:ProductSession;onBack:()=>void}) {
   const {
     state,
     hydrated,
@@ -34,7 +70,9 @@ export default function HomePage() {
     setNormalization,
     setScannerConfig,
     resetAll,
-  } = useScannerStorage();
+    saving,storageError,setDocumentDraft,
+  } = useScannerStorage(session.id);
+  const [documentBusy,setDocumentBusy]=useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
@@ -117,13 +155,17 @@ export default function HomePage() {
   if (!hydrated) {
     return (
       <main className="flex min-h-screen items-center justify-center">
-        <p className="text-warehouse-muted">Cargando Serial Data…</p>
+        <div><p className="text-warehouse-muted">{storageError||"Cargando sesión…"}</p><button className="border rounded p-2" onClick={onBack}>Volver a productos</button></div>
       </main>
     );
   }
 
   return (
     <main className="mx-auto max-w-6xl px-3 py-4 sm:px-5 sm:py-6">
+      <div className="sticky top-0 z-20 bg-warehouse-panel rounded border border-warehouse-border p-3 mb-3">
+        <div className="flex justify-between gap-2 items-center"><div><p className="text-xs text-warehouse-muted">Producto activo</p><h2 className="font-bold text-warehouse-accent">{session.product}</h2><p className="text-xs">{session.reference||"Sin referencia"} · {state.scans.length} lecturas</p></div><button disabled={saving||!!storageError||documentBusy||importing} onClick={onBack} className="border rounded px-3 py-2 disabled:opacity-40">Cambiar producto</button></div>
+        <p className="text-xs" role="status">{storageError|| (saving?"Guardando sesión…":"Sesión local disponible")}</p>
+      </div>
       {/* Cabecera */}
       <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -138,7 +180,7 @@ export default function HomePage() {
         <button
           type="button"
           onClick={() => {
-            if (confirm("¿Reiniciar todo? Se borrarán escaneos y lista esperada.")) {
+            if (confirm("¿Reiniciar únicamente esta sesión? Se borrarán sus escaneos y listas. Los demás productos no se modificarán.")) {
               resetAll();
               setImportedHeaders([]);
               setImportedRows([]);
@@ -233,7 +275,7 @@ export default function HomePage() {
             )}
           </section>
 
-          <DocumentSerialReview scans={state.scans.map(s=>s.rawCode)} />
+          <DocumentSerialReview scans={state.scans.map(s=>s.rawCode)} draft={state.documentDraft||{physical:"",document:"",recognized:"",expected:""}} onDraft={setDocumentDraft} onBusy={setDocumentBusy}/>
 
           {/* Escáner */}
           <BarcodeScanner
