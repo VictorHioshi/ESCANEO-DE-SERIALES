@@ -128,7 +128,7 @@ export function loadOcr(): Promise<TesseractWorker> {
 }
 
 /** OCR de una región del cuadro. Devuelve líneas con coordenadas del cuadro completo. */
-export async function ocrRegion(
+async function recognizeRegion(
   source: HTMLCanvasElement,
   region: Region
 ): Promise<OcrLine[]> {
@@ -144,7 +144,20 @@ export async function ocrRegion(
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(source, region.x, region.y, region.w, region.h, 0, 0, crop.width, crop.height);
 
-  const { data } = await worker.recognize(crop, {}, { blocks: true });
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const activeWorker=ocrPromise;
+  let result:Awaited<ReturnType<TesseractWorker["recognize"]>>;
+  try {
+    result=await Promise.race([
+      worker.recognize(crop, {}, { blocks: true }),
+      new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("OCR agotó el tiempo de análisis; vuelve a intentarlo con una foto más cercana.")),35000)})
+    ]);
+  } catch(e) {
+    if(ocrPromise===activeWorker)ocrPromise=null;
+    void worker.terminate().catch(()=>{});
+    throw e;
+  } finally { if(timer)clearTimeout(timer); }
+  const { data }=result;
   const lines: OcrLine[] = [];
   for (const block of data.blocks ?? []) {
     for (const para of block.paragraphs ?? []) {
@@ -164,4 +177,17 @@ export async function ocrRegion(
     }
   }
   return lines;
+}
+
+/** Serialize live camera and photo recognition so the shared worker never runs two jobs simultaneously. */
+let recognitionTail:Promise<unknown>=Promise.resolve();
+export function ocrRegion(source:HTMLCanvasElement,region:Region):Promise<OcrLine[]>{
+ const snapshot=document.createElement("canvas");
+ snapshot.width=source.width;snapshot.height=source.height;
+ const ctx=snapshot.getContext("2d");
+ if(!ctx)return Promise.reject(new Error("No se pudo preparar la imagen."));
+ ctx.drawImage(source,0,0);
+ const task=recognitionTail.then(()=>recognizeRegion(snapshot,region));
+ recognitionTail=task.catch(()=>{});
+ return task.finally(()=>{snapshot.width=0;snapshot.height=0});
 }
