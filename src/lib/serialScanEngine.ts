@@ -9,7 +9,7 @@
  *   4. Solo emite (onSerial) los códigos rotulados como serial. Los demás se
  *      ignoran, pero se dibujan en gris para que se vea que fueron analizados.
  */
-import { explicitSerials, gs1ExplicitSerial, validSerial } from "@/utils/exactSerial";
+import { extractLabelValues, gs1ExplicitSerial, validSerial } from "@/utils/exactSerial";
 import { detectBarcodes, getOcrPhase, loadOcr, ocrRegion, onOcrProgress } from "@/lib/vision";
 import {
   pickSerialBarcodes,
@@ -165,7 +165,7 @@ export class SerialScanEngine {
               ? e
               : "archivos del OCR no disponibles";
         this.ocrFailed = detail;
-        this.cb.onStatus({ kind: "ocr-unavailable", message: detail });
+        if(this.running) this.cb.onStatus({ kind: "ocr-unavailable", message: detail });
       })
       .finally(off);
 
@@ -182,7 +182,7 @@ export class SerialScanEngine {
 
   setPaused(p: boolean) {
     this.paused = p;
-    if (p) this.cb.onOverlay([], 0, 0);
+    if (p) { this.textSeen.clear(); this.cb.onOverlay([], 0, 0); }
   }
 
   private schedule(ms: number) {
@@ -291,7 +291,7 @@ export class SerialScanEngine {
     h: number,
     now: number
   ) {
-    if (!this.ocrReady || now-this.lastTextOcr<1800) return;
+    if (!this.ocrReady || now-this.lastTextOcr<900) return;
 
     const needsEval = codes.filter((c) => {
       const rec = this.seen.get(c.text);
@@ -312,6 +312,7 @@ export class SerialScanEngine {
       const msg = e instanceof Error ? e.message : String(e);
       this.stats.error = `OCR: ${msg}`;
       this.cb.onStats?.({ ...this.stats });
+      this.textSeen.clear();
       this.ocrFails += 1;
       if (this.ocrFails >= OCR_MAX_FAILS) {
         this.ocrFailed = msg;
@@ -323,7 +324,7 @@ export class SerialScanEngine {
     this.stats.ocrMs = Math.round(performance.now() - t1);
     this.cb.onStats?.({ ...this.stats });
     if(!this.running||this.paused)return;
-    const printed = new Set(lines.flatMap(line=>explicitSerials(line.text)));
+    const printed = new Set(extractLabelValues(lines));
     // Two consecutive OCR passes, or exact labeled barcode agreement. Never accept fuzzy/proximity alone.
     const previous=this.textSeen; this.textSeen=new Map();
     for(const value of printed){
