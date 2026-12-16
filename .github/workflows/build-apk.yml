@@ -8,6 +8,10 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+concurrency:
+  group: serial-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
     name: Build Next.js web + Capacitor Android APK
