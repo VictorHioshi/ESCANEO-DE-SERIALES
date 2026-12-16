@@ -275,7 +275,7 @@ function ProductWorkspace({session,onBack}:{session:ProductSession;onBack:()=>vo
             )}
           </section>
 
-          <DocumentSerialReview scans={state.scans.map(s=>s.rawCode)} draft={state.documentDraft||{physical:"",document:"",recognized:"",expected:""}} onDraft={setDocumentDraft} onBusy={setDocumentBusy}/>
+          <DocumentSerialReview session={session} scans={state.scans.map(s=>s.rawCode)} draft={state.documentDraft||{physical:"",document:"",recognized:"",expected:""}} onDraft={setDocumentDraft} onBusy={setDocumentBusy}/>
 
           {/* Escáner */}
           <BarcodeScanner
