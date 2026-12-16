@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),ts=require('typescript');
+const m={exports:{}};new Function('module','exports',ts.transpileModule(fs.readFileSync('src/utils/exactSerial.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(m,m.exports);
+const {explicitSerials,compareExact,gs1ExplicitSerial}=m.exports;
+assert.deepEqual(explicitSerials('REF: 00912 S/N: 006465 LOT: 202612'),['006465']);
+assert.deepEqual(explicitSerials('Serial Number: 4CE627BB5V\nN° de serie: XBBV454825'),['4CE627BB5V','XBBV454825']);
+assert.deepEqual(explicitSerials('MODEL: 12345 REF: 12345 LOT: 00099'),[]);
+assert.equal(gs1ExplicitSerial('21987654321'),null);
+assert.equal(gs1ExplicitSerial('(01)07612345678900(21)000ABC'), '000ABC');
+assert.equal(compareExact(['006465','548648'],['548648','006465']).complete,true);
+assert.equal(compareExact(['006465'],['6465']).complete,false);
+assert.equal(compareExact(['ABO123'],['AB0123']).complete,false);
+assert.equal(compareExact(['aB123'],['AB123']).complete,false);
+assert.equal(compareExact(['A123','A123'],['A123']).complete,false);
+const a=Array.from({length:300},(_,i)=>String(100000+(i*137)%30000));
+assert.equal(compareExact(a,[...a].reverse()).complete,true);
+console.log('Exact serial identity, labels, GS1 and 300-unit comparison passed');
