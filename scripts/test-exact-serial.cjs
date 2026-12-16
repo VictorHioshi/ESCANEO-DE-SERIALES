@@ -14,3 +14,16 @@ assert.equal(compareExact(['A123','A123'],['A123']).complete,false);
 const a=Array.from({length:300},(_,i)=>String(100000+(i*137)%30000));
 assert.equal(compareExact(a,[...a].reverse()).complete,true);
 console.log('Exact serial identity, labels, GS1 and 300-unit comparison passed');
+
+const sessions={exports:{}};new Function('module','exports',ts.transpileModule(fs.readFileSync('src/utils/productSessions.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(sessions,sessions.exports);
+const {makeProductSession,validRegistry,sessionStorageKey}=sessions.exports;
+const glucose=makeProductSession('test-g','Glucómetro','Guía 1','2026-12-16');
+const cpu=makeProductSession('test-c','CPU','Guía 1','2026-12-16');
+const nextGlucose=makeProductSession('test-g2','Glucómetro','Guía 2','2026-12-16');
+assert.equal(validRegistry([glucose,cpu,nextGlucose]),true);
+assert.equal(validRegistry([glucose,glucose]),false);
+assert.notEqual(sessionStorageKey(glucose.id),sessionStorageKey(cpu.id));
+assert.notEqual(sessionStorageKey(glucose.id),sessionStorageKey(nextGlucose.id));
+assert.equal(sessionStorageKey('legacy'),'serialdata:persistence:v1');
+assert.throws(()=>makeProductSession('bad',' ','','2026-12-16'));
+console.log('Product sessions have separate keys, including repeat deliveries');
