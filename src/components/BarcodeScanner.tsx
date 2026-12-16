@@ -17,7 +17,8 @@ import type {
   ScannerConfig,
 } from "@/types/scanner";
 import { normalizeFormat } from "@/constants/barcodeFormats";
-import { loadBarcodeReader, loadOcr } from "@/lib/vision";
+import { loadBarcodeReader, loadOcr, ocrRegion } from "@/lib/vision";
+import {extractLabelValues,validSerial} from "@/utils/exactSerial";
 import {
   SerialScanEngine,
   type EngineStats,
@@ -127,6 +128,8 @@ export default function BarcodeScanner({
   const [cameraReady, setCameraReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showManual, setShowManual] = useState(false);
+  const [photoBusy,setPhotoBusy]=useState(false),[photoValues,setPhotoValues]=useState<string[]>([]),[photoText,setPhotoText]=useState(""),[photoNotice,setPhotoNotice]=useState("");
+  const photoLock=useRef(false);
   const [manualValue, setManualValue] = useState("");
   const [lastFlash, setLastFlash] = useState<"ok" | "err" | null>(null);
 
@@ -251,7 +254,7 @@ export default function BarcodeScanner({
 
   // --- Inicio de cámara + motor de análisis ---
   const startScanner = useCallback(async () => {
-    if(startingRef.current||streamRef.current)return;
+    if(startingRef.current||streamRef.current||photoLock.current)return;
     setError(null);
     const video = videoRef.current;
     if (!video) return;
@@ -402,11 +405,32 @@ export default function BarcodeScanner({
     };
   }, [stopScanner]);
 
+  // Photo fallback is reviewed before inserting, not an automatic barcode guess.
+  async function readLabelPhoto(file:File){
+    if(photoLock.current||startingRef.current||streamRef.current)return;
+    if(!file.type.startsWith("image/")||file.size>25*1024*1024){setPhotoNotice("Selecciona una fotografía de hasta 25 MB.");return;}
+    photoLock.current=true;setPhotoBusy(true);setPhotoValues([]);setPhotoText("");setPhotoNotice("");
+    try{
+      const bitmap=await createImageBitmap(file);
+      try{
+        const canvas=document.createElement("canvas"),scale=Math.min(1,2400/Math.max(bitmap.width,bitmap.height));
+        canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+        const ctx=canvas.getContext("2d");if(!ctx)throw Error("No se pudo abrir la imagen.");
+        ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+        const lines=await ocrRegion(canvas,{x:0,y:0,w:canvas.width,h:canvas.height});
+        const candidates=extractLabelValues(lines);
+        setPhotoValues(candidates);setPhotoText(lines.map(l=>l.text).join("\n"));
+        setPhotoNotice(candidates.length?"Confirma el número de serie contra la etiqueta original.":"No se identificó un S/N inequívoco. Acerca la foto o revisa el texto obtenido.");
+      }finally{bitmap.close()}
+    }catch(e){setPhotoNotice(e instanceof Error?e.message:"No se pudo leer la foto.")}
+    finally{photoLock.current=false;setPhotoBusy(false)}
+  }
+
   // --- Ingreso manual ---
   const submitManual = useCallback(() => {
     const v = manualValue.trim();
-    if (!v) return;
-    handleDetected(v, { format: "QR_CODE" }); // asumimos QR para el ingreso manual.
+    if (!validSerial(v)) {setError("Serial inválido: revisa caracteres y longitud.");return;}
+    handleDetected(v, { format: "UNKNOWN" }); // asumimos QR para el ingreso manual.
     setManualValue("");
     setShowManual(false);
   }, [handleDetected, manualValue]);
@@ -623,6 +647,17 @@ export default function BarcodeScanner({
           </p>
         )}
       </div>
+
+      <section className="mt-3 rounded border border-warehouse-border p-3 space-y-2">
+        <h3 className="font-semibold text-sm">Etiqueta difícil: fotografiar equipo</h3>
+        <p className="text-xs text-warehouse-muted">Detén la cámara continua y fotografía de cerca el rótulo S/N. Se procesa localmente; tú confirmas el candidato antes de registrarlo.</p>
+        <label className="block text-xs">Tomar foto<input type="file" accept="image/*" capture="environment" disabled={photoBusy||isRunning} className="block w-full" onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)void readLabelPhoto(f)}}/></label>
+        <label className="block text-xs">Elegir foto guardada<input type="file" accept="image/*" disabled={photoBusy||isRunning} className="block w-full" onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)void readLabelPhoto(f)}}/></label>
+        {photoBusy&&<p className="text-xs">Leyendo etiqueta…</p>}
+        {photoValues.map(value=><div key={value} className="flex items-center justify-between gap-2 border rounded p-2"><strong className="font-mono break-all">{value}</strong><button disabled={isRunning||photoBusy} className="border rounded p-2 text-xs" onClick={()=>{if(!window.confirm("¿Este es el serial real del equipo: "+value+"?"))return;pausedRef.current=false;handleDetected(value,{format:"OCR"});setPhotoValues(old=>old.filter(x=>x!==value));setPhotoNotice("Lectura enviada a la sesión actual. Revisa su estado.")}}>Registrar serial</button></div>)}
+        {photoText&&<details><summary className="text-xs">Ver texto reconocido</summary><pre className="text-xs whitespace-pre-wrap break-all">{photoText}</pre></details>}
+        {photoNotice&&<p role="status" className="text-xs">{photoNotice}</p>}
+      </section>
 
       {/* Ingreso manual + botón de prueba escritorio */}
       <div className="mt-3 flex flex-wrap items-center gap-2">
